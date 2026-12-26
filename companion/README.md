@@ -46,6 +46,8 @@ Turn on **Play sound on the TV** to send sound too (Android 10 or newer). It mut
 
 **Resolution** and **Frames per second** set the most the cast will use, and can be changed while casting. The phone and TV tell each other what they support and use the best both can handle. If the TV still shows far fewer frames than the phone makes for 5 seconds, the cast steps down: resolution first, then frame rate. It stays there until you change a setting or cast again.
 
+If the Wi-Fi drops, the cast picks up again by itself as long as it comes back within a minute.
+
 Press OK on the TV remote (or tap, on a phone or tablet) during a cast to pause, stop, or hide the stats. While paused, nothing is sent and sound plays on the phone again.
 
 The line at the top of the TV shows how the cast is doing:

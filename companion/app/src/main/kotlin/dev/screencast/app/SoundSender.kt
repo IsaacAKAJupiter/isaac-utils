@@ -28,6 +28,8 @@ class SoundSender(
 
     /** Only call this once connected. */
     suspend fun set(turnOn: Boolean) {
+        // Also covers sound being switched off while reconnecting, when the phone was left muted.
+        if (!turnOn) PhoneSpeaker.setMuted(context, false)
         if (turnOn == on) return
         if (turnOn) {
             if (Build.VERSION.SDK_INT < 29 || !canSendSound(context)) return
@@ -48,7 +50,13 @@ class SoundSender(
             setSending(false)
         }
         on = turnOn
-        PhoneSpeaker.setMuted(context, turnOn)
+        if (turnOn) PhoneSpeaker.setMuted(context, true)
+    }
+
+    /** Leaves the phone muted, so it doesn't blare out while reconnecting. */
+    fun stop() {
+        if (on) setSending(false)
+        on = false
     }
 
     private fun setSending(active: Boolean) {

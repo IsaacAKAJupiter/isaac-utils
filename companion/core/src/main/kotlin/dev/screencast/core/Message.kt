@@ -6,6 +6,9 @@ import kotlinx.serialization.json.Json
 
 const val PROTOCOL_VERSION = 2
 
+/** How long a sender keeps trying to get a lost cast back. */
+const val RECONNECT_MS = 60_000L
+
 /** Below 32768, because Android lends higher ports to any app that opens a connection. */
 const val DEFAULT_PORT = 27800
 
@@ -26,6 +29,8 @@ sealed interface Message {
         val key: String = "",
         /** From the receiver: whether it remembers pairing with this sender. */
         val known: Boolean = false,
+        /** From the sender: whether it wants to carry on a cast that lost its connection. */
+        val resuming: Boolean = false,
     ) : Message
 
     @Serializable @SerialName("reject")

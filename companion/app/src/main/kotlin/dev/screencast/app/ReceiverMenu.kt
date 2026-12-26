@@ -36,7 +36,7 @@ fun ReceiverMenu(
     modifier: Modifier = Modifier,
 ) {
     val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) { first.requestFocus() }
+    LaunchedEffect(state.lost) { first.requestFocus() }
     BackHandler(onBack = onClose)
 
     Column(
@@ -44,8 +44,12 @@ fun ReceiverMenu(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text("Cast from ${state.sender}", color = Brand.Cream, fontSize = 18.sp)
-        MenuButton(if (state.paused) "Resume" else "Pause", Modifier.fillMaxWidth().focusRequester(first)) { onPause(!state.paused) }
-        MenuButton(if (showStats) "Hide stats" else "Show stats", Modifier.fillMaxWidth()) { onShowStats(!showStats) }
+        // The phone has to be connected to pause it.
+        if (!state.lost) {
+            MenuButton(if (state.paused) "Resume" else "Pause", Modifier.fillMaxWidth().focusRequester(first)) { onPause(!state.paused) }
+        }
+        val statsFocus = if (state.lost) Modifier.focusRequester(first) else Modifier
+        MenuButton(if (showStats) "Hide stats" else "Show stats", Modifier.fillMaxWidth().then(statsFocus)) { onShowStats(!showStats) }
         MenuButton("Stop cast", Modifier.fillMaxWidth(), onClick = onStop)
         MenuButton("Close", Modifier.fillMaxWidth(), onClick = onClose)
     }

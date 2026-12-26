@@ -54,6 +54,7 @@ class CoreTest {
     private fun meet(
         pins: CompletableFuture<String> = CompletableFuture(),
         busy: String? = null,
+        resuming: Boolean = false,
         phone: (SignalingConnection) -> Unit,
     ): Result<SignalingConnection> = SignalingServer(tvDevice, 0).use { server ->
         val tv = CompletableFuture.supplyAsync {
@@ -61,7 +62,7 @@ class CoreTest {
             runCatching { connection.apply { authenticateSender { pins.complete(it); busy } } }
                 .onFailure { connection.close() }
         }
-        SignalingConnection.connect(Address("127.0.0.1", server.port), phoneDevice).use { phone(it); tv.await() }
+        SignalingConnection.connect(Address("127.0.0.1", server.port), phoneDevice, resuming).use { phone(it); tv.await() }
     }
 
     @Test
@@ -140,6 +141,22 @@ class CoreTest {
                 assertFailsWith<RejectedException> { it.prove() }
             }
         }
+    }
+
+    @Test
+    fun `a receiver knows a returning sender from a new one`() {
+        pairBeforehand()
+        assertFalse(meet { it.prove() }.getOrThrow().isResuming)
+        val returning = meet(resuming = true) { it.prove() }.getOrThrow()
+        assertTrue(returning.isResuming)
+        assertEquals("phone", returning.peerId)
+    }
+
+    @Test
+    fun `a returning sender must still be paired`() {
+        pairBeforehand()
+        phoneKeys.keys["tv"] = ByteArray(32) { 8 }
+        assertTrue(meet(resuming = true) { runCatching { it.prove() } }.isFailure)
     }
 
     @Test

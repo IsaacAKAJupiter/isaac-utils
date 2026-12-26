@@ -32,7 +32,11 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 sealed interface CastState {
@@ -40,7 +44,12 @@ sealed interface CastState {
     data object Connecting : CastState
     data class Pairing(val receiver: String, val lastWasWrong: Boolean) : CastState
     /** [reducedBy] says why the quality is lower than the user asked for, if it is. */
-    data class Casting(val receiver: String, val quality: Quality, val reducedBy: String?) : CastState
+    data class Casting(
+        val receiver: String,
+        val quality: Quality,
+        val reducedBy: String?,
+        val reconnecting: Boolean = false,
+    ) : CastState
 }
 
 /** Keeps casting while other apps are on screen. Android requires a service for screen capture. */
@@ -83,7 +92,9 @@ class CastService : Service() {
         paused.value = false
         pins.tryReceive() // Drops one left over from an earlier cast.
         scope.launch {
-            sound.drop(1).collect { getSystemService(NotificationManager::class.java).notify(1, notification()) }
+            combine(sound, state.map(::isReconnecting)) { on, lost -> on to lost }
+                .distinctUntilChanged().drop(1)
+                .collect { getSystemService(NotificationManager::class.java).notify(1, notification()) }
         }
         job = scope.launch { state.value = CastState.Idle(cast(address, projection)) }
             .also { it.invokeOnCompletion { stopSelf() } }
@@ -105,9 +116,11 @@ class CastService : Service() {
             send(this, address, source, projection, sound, quality, paused, askPin = { receiver, lastWasWrong ->
                 state.value = CastState.Pairing(receiver, lastWasWrong)
                 pins.receive().also { state.value = CastState.Connecting }
+            }, onLink = { works ->
+                state.update { (it as? CastState.Casting)?.copy(reconnecting = !works) ?: it }
             }) { receiver, agreed, reducedBy ->
                 capture.start(screenSize(), agreed.longSide)
-                state.value = CastState.Casting(receiver, agreed, reducedBy)
+                state.update { CastState.Casting(receiver, agreed, reducedBy, isReconnecting(it)) }
             }
         } catch (e: CancellationException) {
             state.value = CastState.Idle()
@@ -124,6 +137,7 @@ class CastService : Service() {
             capturer = null
             capture.stop()
             projection.stop()
+            PhoneSpeaker.setMuted(this, false)
             source.dispose()
         }
     }
@@ -161,7 +175,7 @@ class CastService : Service() {
         }
         return builder
             .setSmallIcon(R.drawable.ic_cast)
-            .setContentTitle("Casting your screen")
+            .setContentTitle(if (isReconnecting(state.value)) "Reconnecting to the TV…" else "Casting your screen")
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
@@ -190,6 +204,8 @@ class CastService : Service() {
         private const val EXTRA_PERMISSION = "permission"
 
         val state = MutableStateFlow<CastState>(CastState.Idle())
+        private fun isReconnecting(state: CastState) = state is CastState.Casting && state.reconnecting
+
         val sound = MutableStateFlow(false)
 
         /** PINs the user typed. */

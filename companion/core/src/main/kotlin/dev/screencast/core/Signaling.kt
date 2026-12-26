@@ -36,7 +36,8 @@ class SignalingConnection internal constructor(private val socket: Socket, priva
     private var encrypt: LineCipher? = null
     private var decrypt: LineCipher? = null
 
-    private var peerId = ""
+    var peerId: String = ""
+        private set
     var peerName: String = ""
         private set
     var peerSupports: List<Quality> = emptyList()
@@ -44,6 +45,10 @@ class SignalingConnection internal constructor(private val socket: Socket, priva
 
     /** For the sender: whether the user has to type the receiver's PIN first. */
     var needsPairing: Boolean = true
+        private set
+
+    /** For the receiver: whether the sender wants to carry on a cast that lost its connection. */
+    var isResuming: Boolean = false
         private set
 
     @Synchronized
@@ -86,8 +91,9 @@ class SignalingConnection internal constructor(private val socket: Socket, priva
 
     // Hello
 
-    private fun hello(known: Boolean) =
-        Message.Hello(PROTOCOL_VERSION, me.name, me.supported, me.pairings.ownId, exchange.publicKey, known).encode()
+    private fun hello(known: Boolean = false, resuming: Boolean = false) = Message.Hello(
+        PROTOCOL_VERSION, me.name, me.supported, me.pairings.ownId, exchange.publicKey, known, resuming,
+    ).encode()
 
     private fun met(peer: Message.Hello, transcript: String) {
         peerId = peer.id
@@ -96,8 +102,8 @@ class SignalingConnection internal constructor(private val socket: Socket, priva
         secret = exchange.agree(peer.key, transcript)
     }
 
-    internal fun helloAsSender() = withTimeout(TIMEOUT_MS) {
-        val mine = hello(known = false)
+    internal fun helloAsSender(resuming: Boolean) = withTimeout(TIMEOUT_MS) {
+        val mine = hello(resuming = resuming)
         writeLine(mine)
         val line = readLine() ?: throw IOException("That address isn't a screencast receiver")
         when (val reply = decode(line)) {
@@ -117,6 +123,7 @@ class SignalingConnection internal constructor(private val socket: Socket, priva
         if (hello.protocol != PROTOCOL_VERSION) reject(DIFFERENT_VERSIONS)
         val mine = hello(known = me.pairings.keyFor(hello.id) != null)
         met(hello, line + "\n" + mine)
+        isResuming = hello.resuming
         writeLine(mine)
     }
 
@@ -224,12 +231,12 @@ class SignalingConnection internal constructor(private val socket: Socket, priva
     companion object {
         private const val DIFFERENT_VERSIONS = "The two devices have different app versions. Update both."
 
-        fun connect(address: Address, me: Device): SignalingConnection {
+        fun connect(address: Address, me: Device, resuming: Boolean = false): SignalingConnection {
             val socket = Socket()
             try {
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress(address.host, address.port), TIMEOUT_MS)
-                return SignalingConnection(socket, me).apply { helloAsSender() }
+                return SignalingConnection(socket, me).apply { helloAsSender(resuming) }
             } catch (e: Exception) {
                 socket.close()
                 throw e

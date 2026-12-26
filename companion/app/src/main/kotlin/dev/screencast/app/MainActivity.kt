@@ -159,7 +159,11 @@ private fun SendScreen(onReceive: () -> Unit) {
             is CastState.Pairing -> PinEntry(current)
             is CastState.Casting -> {
                 val paused by CastService.paused.collectAsState()
-                Text("Casting to ${current.receiver}. Everything on your screen is visible there, including notifications.")
+                if (current.reconnecting) {
+                    Text("Lost the connection to ${current.receiver}. Reconnecting…", color = MaterialTheme.colorScheme.error)
+                } else {
+                    Text("Casting to ${current.receiver}. Everything on your screen is visible there, including notifications.")
+                }
                 Text(
                     "Sending up to ${current.quality.resolution} at ${current.quality.fps} fps" +
                         current.reducedBy?.let { ", $it" }.orEmpty() + ".",
@@ -412,9 +416,16 @@ private fun ReceiveScreen() {
                     .then(if (state.paused) Modifier.background(Color.Black) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
-                if (state.paused) Text("Paused", color = Color.White, fontSize = 32.sp)
+                if (state.lost) {
+                    Text(
+                        "Reconnecting to ${state.sender}…", color = Color.White, fontSize = 32.sp,
+                        modifier = Modifier.background(Color(0x99000000)).padding(16.dp),
+                    )
+                } else if (state.paused) {
+                    Text("Paused", color = Color.White, fontSize = 32.sp)
+                }
             }
-            if (showStats && !state.paused && state.stats.isNotEmpty()) Text(
+            if (showStats && !state.paused && !state.lost && state.stats.isNotEmpty()) Text(
                 state.stats, color = Color.White, fontSize = 12.sp,
                 modifier = Modifier.align(Alignment.TopStart).background(Color(0x99000000)).padding(6.dp),
             )

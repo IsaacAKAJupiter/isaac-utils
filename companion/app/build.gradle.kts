@@ -17,8 +17,8 @@ android {
         applicationId = "ca.isaacoram.isaacs_simple_screencast"
         minSdk = 25 // Fire OS 6
         targetSdk = 36
-        versionCode = 2 // Goes up by one every release, or Android refuses the update.
-        versionName = "0.2.0"
+        versionCode = 3 // Goes up by one every release, or Android refuses the update.
+        versionName = "0.3.0"
     }
     if (keyFile.exists()) {
         signingConfigs.create("release") {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import dev.screencast.core.Device
 import dev.screencast.core.Message
+import dev.screencast.core.RECONNECT_MS
 import dev.screencast.core.SignalingConnection
 import dev.screencast.core.SignalingServer
 import dev.screencast.core.askForStereo
@@ -12,6 +13,7 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
@@ -26,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnection.PeerConnectionState
 import org.webrtc.SessionDescription
@@ -37,20 +40,33 @@ data class ReceiverState(
     val stats: String = "",
     val error: String? = null,
     val paused: Boolean = false,
+    /** The connection dropped, and the sender may still come back. */
+    val lost: Boolean = false,
     val pairing: PairingRequest? = null,
 )
 
 data class PairingRequest(val sender: String, val pin: String)
 
 /** Waits for senders and shows whichever connected most recently. */
+@OptIn(ExperimentalCoroutinesApi::class) // For reading a result that is already in.
 class Receiver(private val context: Context, private val screen: VideoSink) {
     val state = MutableStateFlow(ReceiverState())
 
-    private class Session(val signaling: SignalingConnection, val ended: CompletableDeferred<Unit>)
+    private class Session(val signaling: SignalingConnection) {
+        /** Whether the connection was lost, rather than ended by someone. */
+        val ended = CompletableDeferred<Boolean>()
+        val stoppedHere = CompletableDeferred<Unit>()
+    }
     @Volatile private var session: Session? = null
 
+    /** A sender stopped from here, which may not have heard about it. */
+    @Volatile private var stoppedId: String? = null
+
     fun stopCast() {
-        session?.ended?.complete(Unit)
+        val session = session ?: return
+        stoppedId = session.signaling.peerId
+        session.ended.complete(false)
+        session.stoppedHere.complete(Unit)
     }
 
     /** Asks the sender, whose reply updates [state]. */
@@ -72,7 +88,17 @@ class Receiver(private val context: Context, private val screen: VideoSink) {
                     sender.use {
                         if (!letIn(it)) return@use
                         takeOver.withLock {
+                            val playing = session?.signaling?.peerId
+                            if (it.isResuming && (stoppedId == it.peerId || playing != null && playing != it.peerId)) {
+                                Log.i(TAG, "${it.peerName} came back too late")
+                                runCatching { it.send(Message.Bye) }
+                                return@use
+                            }
+                            stoppedId = null
                             current?.cancelAndJoin()
+                            // Keeps the last picture up if it's the same sender coming back.
+                            if (it.isResuming && playing != null) state.update { old -> old.copy(lost = true) }
+                            else state.value = ReceiverState()
                             current = coroutineContext.job
                         }
                         show(it)
@@ -130,26 +156,28 @@ class Receiver(private val context: Context, private val screen: VideoSink) {
     }
 
     private suspend fun show(signaling: SignalingConnection) {
-        val ended = CompletableDeferred<Unit>()
+        val session = Session(signaling)
+        val ended = session.ended
         var video: VideoTrack? = null
         val peer = Rtc.factory(context).createPeerConnection(Rtc.config(), PeerObserver(
             onCandidate = { runCatching { signaling.send(it) } },
             onState = {
                 Log.i(TAG, "Connection: $it")
                 when (it) {
-                    PeerConnectionState.CONNECTED -> state.update { it.copy(sender = signaling.peerName) }
-                    PeerConnectionState.FAILED -> ended.complete(Unit)
+                    PeerConnectionState.CONNECTED -> state.update { it.copy(sender = signaling.peerName, lost = false) }
+                    PeerConnectionState.DISCONNECTED -> state.update { it.copy(lost = true) }
+                    PeerConnectionState.FAILED -> ended.complete(true)
                     else -> Unit
                 }
             },
             onVideo = { video = it; it.addSink(screen) },
         )) ?: return
 
-        session = Session(signaling, ended)
+        this.session = session
         try {
-            coroutineScope {
+            val lost = coroutineScope {
                 launch {
-                    runCatching {
+                    val byeSaid = runCatching {
                         while (true) {
                             when (val message = signaling.receive()) {
                                 is Message.Offer -> {
@@ -161,27 +189,36 @@ class Receiver(private val context: Context, private val screen: VideoSink) {
                                 }
                                 is Message.Candidate -> peer.addCandidate(message)
                                 is Message.Pause -> state.update { it.copy(paused = message.on) }
-                                is Message.Bye, null -> break
+                                is Message.Bye -> break
+                                null -> return@runCatching false
                                 else -> Unit
                             }
                         }
-                    }.onFailure { Log.w(TAG, "Sender connection ended", it) }
-                    ended.complete(Unit)
+                        true
+                    }.onFailure { Log.w(TAG, "Sender connection ended", it) }.getOrDefault(false)
+                    ended.complete(!byeSaid)
                 }
                 val stats = launch { reportStats(peer, signaling) }
                 try {
                     ended.await()
                 } finally {
                     stats.cancel()
-                    runCatching { signaling.send(Message.Bye) }
+                    // After a lost connection, silence tells the sender that it may come back.
+                    val isLost = ended.isCompleted && ended.getCompleted()
+                    if (!isLost) runCatching { signaling.send(Message.Bye) }
                     signaling.close() // Unblocks the read loop above.
                 }
             }
+            if (lost && state.value.sender != null) {
+                state.update { it.copy(lost = true) }
+                // A bit longer than the sender keeps trying, as this side may notice first.
+                withTimeoutOrNull(RECONNECT_MS + 15_000) { session.stoppedHere.await() }
+            }
+            state.value = ReceiverState()
         } finally {
-            session = null
+            this.session = null
             video?.removeSink(screen)
             peer.dispose()
-            state.value = ReceiverState()
         }
     }
 
