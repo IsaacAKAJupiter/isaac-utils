@@ -52,6 +52,8 @@ If the Wi-Fi drops, the cast picks up again by itself as long as it comes back w
 
 Press OK on the TV remote (or tap, on a phone or tablet) during a cast to pause, stop, or hide the stats. While paused, nothing is sent and sound plays on the phone again.
 
+While the phone is sideways, the picture fills the TV, which trims the ends of a long phone screen. To see all of it, pick **Show whole picture** in the same menu.
+
 The line at the top of the TV shows how the cast is doing:
 
 | | Good |

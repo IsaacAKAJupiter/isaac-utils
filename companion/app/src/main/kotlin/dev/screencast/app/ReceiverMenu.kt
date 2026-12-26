@@ -29,8 +29,10 @@ import androidx.compose.ui.unit.sp
 fun ReceiverMenu(
     state: ReceiverState,
     showStats: Boolean,
+    fill: Boolean,
     onPause: (Boolean) -> Unit,
     onShowStats: (Boolean) -> Unit,
+    onFill: (Boolean) -> Unit,
     onStop: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -50,6 +52,7 @@ fun ReceiverMenu(
         }
         val statsFocus = if (state.lost) Modifier.focusRequester(first) else Modifier
         MenuButton(if (showStats) "Hide stats" else "Show stats", Modifier.fillMaxWidth().then(statsFocus)) { onShowStats(!showStats) }
+        MenuButton(if (fill) "Show whole picture" else "Fill the screen", Modifier.fillMaxWidth()) { onFill(!fill) }
         MenuButton("Stop cast", Modifier.fillMaxWidth(), onClick = onStop)
         MenuButton("Close", Modifier.fillMaxWidth(), onClick = onClose)
     }

@@ -343,7 +343,6 @@ private fun ReceiveScreen() {
     val renderer = remember {
         SurfaceViewRenderer(context).apply {
             init(Rtc.egl.eglBaseContext, null, EglBase.CONFIG_PLAIN, videoDrawer())
-            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
         }
     }
     val receiver = remember { Receiver(context.applicationContext, renderer) }
@@ -351,6 +350,7 @@ private fun ReceiveScreen() {
     var addresses by remember { mutableStateOf(emptyList<String>()) }
     val settings = remember { settings(context) }
     var showStats by remember { mutableStateOf(settings.getBoolean("stats", true)) }
+    var fill by remember { mutableStateOf(settings.getBoolean("fill", true)) }
     var menuOpen by remember { mutableStateOf(false) }
     var showHint by remember { mutableStateOf(false) }
     val picture = remember { FocusRequester() }
@@ -364,6 +364,15 @@ private fun ReceiveScreen() {
     }
     // Lets the remote's OK button open the menu.
     LaunchedEffect(state.sender, menuOpen) { if (state.sender != null && !menuOpen) picture.requestFocus() }
+
+    LaunchedEffect(fill) {
+        // Only fills while both are sideways or both upright. Otherwise most of the picture would be cut off.
+        renderer.setScalingType(
+            if (fill) RendererCommon.ScalingType.SCALE_ASPECT_FILL else RendererCommon.ScalingType.SCALE_ASPECT_FIT,
+            RendererCommon.ScalingType.SCALE_ASPECT_FIT,
+        )
+        renderer.requestLayout()
+    }
 
     LaunchedEffect(Unit) { receiver.run() }
     LaunchedEffect(Unit) {
@@ -382,7 +391,7 @@ private fun ReceiveScreen() {
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        // The renderer crops to fill a fixed size, so let it pick its own size to show the whole picture.
+        // The renderer always crops to fill a fixed size, so let it pick its own size.
         AndroidView(
             factory = {
                 FrameLayout(it).apply {
@@ -442,11 +451,15 @@ private fun ReceiveScreen() {
             )
             if (menuOpen) {
                 ReceiverMenu(
-                    state, showStats,
+                    state, showStats, fill,
                     onPause = { scope.launch { receiver.setPaused(it) } },
                     onShowStats = {
                         showStats = it
                         settings.edit().putBoolean("stats", it).apply()
+                    },
+                    onFill = {
+                        fill = it
+                        settings.edit().putBoolean("fill", it).apply()
                     },
                     onStop = receiver::stopCast,
                     onClose = { menuOpen = false },
