@@ -1,6 +1,6 @@
 # isaacs-simple-screencast
 
-Mirrors an Android phone to a Fire Stick, or any other Android device, over your Wi-Fi. Also plays a Windows PC's sound on your phone. No Chromecast, account or cloud server.
+Mirrors an Android phone to a Fire Stick, or any other Android device, over your Wi-Fi. Also casts a Windows PC's screen, or only its sound. No Chromecast, account or cloud server.
 
 > [!WARNING]
 > This project was heavily created with AI. It is a personal tool, shared as is.
@@ -64,17 +64,19 @@ The line at the top of the TV shows how the cast is doing:
 | freezes | not climbing |
 | sound | a level in dB while something plays |
 
-## Play a PC's sound on your phone
+## Cast a Windows PC
 
-For a PC without speakers. The phone keeps playing while it's locked or you use other apps.
+1. Open the app on the receiving device. On a phone, tap **Receive on this device**.
+2. On the PC, start `isaacs-simple-screencast.exe`. There is nothing to install, but keep it in a folder where it can stay.
+3. Pick **Screen and sound** or **Only sound**, then click the device. The first time, type the PIN it shows.
 
-1. On the phone, open the app and tap **Receive on this device**.
-2. On the PC, start `isaacs-simple-screencast.exe`. It has no window, only an icon near the clock.
-3. Click the icon, then **Play sound on** your phone. The first time, type the PIN the phone shows.
+You can pause, stop, and change the monitor, resolution and frame rate in the window during a cast. Closing the window doesn't stop anything: the app stays near the clock. Click the icon there to open the window again, or right-click it to pause, stop or quit.
 
-To stop, click the same line again, or use the notification on the phone. If the PC sleeps or the Wi-Fi drops, the phone waits up to an hour for the sound to come back. After that, open the app on it again.
+The first start adds the app to the Start menu, so you can find it by searching. **Start with Windows** and **Show in the Start menu** are at the bottom of the window. Turn both off before you delete the app.
 
-**Start with Windows** in the same menu starts the app when you sign in, and carries on playing if it was on.
+**Only sound** is for a PC without speakers. The phone keeps playing while it's locked or you use other apps. If the PC sleeps or the Wi-Fi drops, the phone waits up to an hour for the sound to come back. After that, open the app on it again. It also carries on after the PC app restarts. A screen cast never starts by itself.
+
+With sound on, the picture is a little later, to match the sound. Turn off **Send sound** for the least delay. Protected video, such as Netflix in some browsers, shows up black. A monitor turned sideways can't be cast yet.
 
 ## Build
 
@@ -86,7 +88,7 @@ Needs the Android SDK and JDK 17 or newer.
 
 - `core`: connection protocol, with no Android code, so other platforms can use it
 - `app`: the Android sender and receiver
-- `pc`: the Windows tray app, in Go. It speaks the same protocol as `core`
+- `pc`: the Windows app, in Go. It speaks the same protocol as `core`
 
 The app is built to `app/build/outputs/apk/debug/app-debug.apk`.
 
