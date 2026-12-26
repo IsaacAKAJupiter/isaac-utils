@@ -12,6 +12,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -46,7 +47,11 @@ object Discovery {
     }
 
     /** The receivers on this network, updated as they come and go. */
-    fun receivers(context: Context): Flow<List<FoundReceiver>> = callbackFlow {
+    fun receivers(context: Context): Flow<List<FoundReceiver>> =
+        announcements(context).map { all -> all.distinctBy { it.id }.sortedBy { it.name } }
+
+    /** Like [receivers], but one that changed its address may also still be listed with the old one. */
+    fun announcements(context: Context): Flow<List<FoundReceiver>> = callbackFlow {
         val ownId = PairingStore(context).ownId
         val changes = Channel<Pair<NsdServiceInfo, Boolean>>(Channel.UNLIMITED)
         val listener = object : NsdManager.DiscoveryListener {
@@ -65,7 +70,7 @@ object Discovery {
                 val receiver = if (present) lookUp(context, info) else null
                 if (receiver != null && receiver.id != ownId) found[info.serviceName] = receiver
                 else found.remove(info.serviceName)
-                send(found.values.distinctBy { it.id }.sortedBy { it.name })
+                send(found.values.toList())
             }
         }
         runCatching { manager(context).discoverServices(TYPE, NsdManager.PROTOCOL_DNS_SD, listener) }

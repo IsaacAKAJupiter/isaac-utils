@@ -21,6 +21,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -50,6 +51,7 @@ private const val START_BITRATE = 6_000_000
 private const val MAX_BITRATE = 15_000_000
 private const val CONNECT_TIMEOUT_MS = 15_000L
 private const val RETRY_MS = 1_000L
+private const val SEARCH_MS = 10_000L
 
 /** WebRTC often gets a link back by itself within this time. */
 private const val RECOVER_MS = 5_000L
@@ -106,29 +108,61 @@ suspend fun send(
     }
     if (!end.wasConnected) return@withContext end.reason
 
+    var lastWorking = address
+    val triedAt = mutableMapOf<Address, Long>()
     var giveUpAt = 0L
-    while (end.lost) {
-        // Only a connection that worked earns more time, so this can't go on forever.
-        if (end.wasConnected) giveUpAt = SystemClock.elapsedRealtime() + RECONNECT_MS
-        if (SystemClock.elapsedRealtime() > giveUpAt) return@withContext "Lost the connection to $receiverName"
-        onLink(false)
-        Log.i("Screencast", "Reconnecting")
-        end = try {
-            connect(address, me, resuming = true).use {
-                if (it.peerId != receiverId) throw IOException("Another device has this address now")
-                if (it.needsPairing) throw RejectedException("$receiverName no longer knows this phone. Cast again to pair.")
-                it.prove()
-                stream(it)
+    val found = MutableStateFlow(emptyList<Address>())
+    var search: Job? = null
+    try {
+        while (end.lost) {
+            // Only a connection that worked earns more time, so this can't go on forever.
+            if (end.wasConnected) giveUpAt = SystemClock.elapsedRealtime() + RECONNECT_MS
+            if (SystemClock.elapsedRealtime() > giveUpAt) return@withContext "Lost the connection to $receiverName"
+            onLink(false)
+            if (search?.isActive != true) {
+                found.value = emptyList()
+                search = launch { searchFor(context, receiverId, found) }
             }
-        } catch (e: RejectedException) {
-            throw e
-        } catch (e: IOException) {
-            Log.i("Screencast", "Not back yet: ${e.message}")
-            End("", lost = true)
+            // Takes turns, as what was found can also be out of date.
+            val next = (found.value + lastWorking).minBy { triedAt[it] ?: 0 }
+            triedAt[next] = SystemClock.elapsedRealtime()
+            Log.i("Screencast", "Reconnecting to ${next.host}:${next.port}")
+            end = try {
+                connect(next, me, resuming = true).use {
+                    if (it.peerId != receiverId) throw IOException("Another device has this address now")
+                    if (it.needsPairing) throw RejectedException("$receiverName no longer knows this phone. Cast again to pair.")
+                    it.prove()
+                    search.cancel()
+                    if (next != lastWorking) {
+                        lastWorking = next
+                        rememberReceiver(context, FoundReceiver(receiverId, receiverName, next))
+                    }
+                    stream(it)
+                }
+            } catch (e: RejectedException) {
+                throw e
+            } catch (e: IOException) {
+                Log.i("Screencast", "Not back yet: ${e.message}")
+                End("", lost = true)
+            }
+            if (end.lost) delay(RETRY_MS)
         }
-        if (end.lost) delay(RETRY_MS)
+        end.reason
+    } finally {
+        search?.cancel()
     }
-    end.reason
+}
+
+/** Keeps [found] at the addresses announced for the receiver, which can change when it rejoins the Wi-Fi. */
+private suspend fun searchFor(context: Context, receiverId: String, found: MutableStateFlow<List<Address>>) {
+    while (true) {
+        // Starts over now and then, because a search may not survive this phone losing the Wi-Fi.
+        withTimeoutOrNull(SEARCH_MS) {
+            Discovery.announcements(context).collect { all ->
+                found.value = all.filter { it.id == receiverId }.map { it.address }
+            }
+        }
+    }
 }
 
 /** Connecting can block for seconds, so if the user stops meanwhile, this returns at once and tidies up later. */
