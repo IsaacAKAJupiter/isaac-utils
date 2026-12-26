@@ -182,7 +182,7 @@ class SignalingConnection internal constructor(private val socket: Socket, priva
             is Message.Proof -> {
                 val key = me.pairings.keyFor(peerId)
                 if (key == null || !secret.checkProof(SENDER, key, first.value)) {
-                    reject("The pairing doesn't match. Forget paired phones on the TV, then pair again.")
+                    reject("The pairing doesn't match. Forget paired devices on the receiving device, then pair again.")
                 }
                 send(Message.Proof(secret.proof(RECEIVER, key)))
                 key

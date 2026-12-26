@@ -8,3 +8,4 @@ local.properties
 # Signing key and its passwords. Never commit these.
 keystore.jks
 key.properties
+*.exe

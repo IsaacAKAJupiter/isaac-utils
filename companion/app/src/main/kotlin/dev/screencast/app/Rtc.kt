@@ -40,6 +40,7 @@ object Rtc {
             .setSampleRate(SAMPLE_RATE)
             .setUseStereoInput(true)
             .setUseStereoOutput(true)
+            .setUseLowLatency(!isTv(context)) // Untested on TVs, where the picture is just as late anyway.
             .setUseHardwareAcousticEchoCanceler(false)
             .setUseHardwareNoiseSuppressor(false)
             .setAudioAttributes(

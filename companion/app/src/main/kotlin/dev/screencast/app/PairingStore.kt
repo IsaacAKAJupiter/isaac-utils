@@ -1,6 +1,7 @@
 package dev.screencast.app
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import dev.screencast.core.Pairings
@@ -11,6 +12,10 @@ import dev.screencast.core.toHex
 /** The name the user gave this device, or its model. */
 fun deviceName(context: Context): String =
     Settings.Global.getString(context.contentResolver, "device_name")?.takeIf { it.isNotBlank() } ?: Build.MODEL
+
+fun isTv(context: Context): Boolean = context.packageManager.run {
+    hasSystemFeature(PackageManager.FEATURE_LEANBACK) || hasSystemFeature("amazon.hardware.fire_tv")
+}
 
 /** Keeps pairing keys in the app's private storage, which is left out of backups. */
 class PairingStore(context: Context) : Pairings {

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
@@ -78,6 +79,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -90,16 +94,27 @@ import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 
 class MainActivity : ComponentActivity() {
+    private var openReceive by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openReceive = intent.getBooleanExtra(EXTRA_RECEIVE, false)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) // The app is always dark.
         enableEdgeToEdge(bars, bars)
         CastService.restore(this)
-        val isTv = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
-            packageManager.hasSystemFeature("amazon.hardware.fire_tv")
+        if (savedInstanceState == null) openReceive = intent.getBooleanExtra(EXTRA_RECEIVE, false)
+        val isTv = isTv(this)
         setContent {
             AppTheme {
                 var receiving by rememberSaveable { mutableStateOf(isTv) }
+                LaunchedEffect(openReceive) {
+                    if (openReceive) receiving = true
+                    openReceive = false
+                }
                 if (receiving) {
                     BackHandler(enabled = !isTv) { receiving = false }
                     ReceiveScreen()
@@ -108,6 +123,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    companion object {
+        /** Opens the app on its receive screen. */
+        const val EXTRA_RECEIVE = "receive"
     }
 }
 
@@ -345,8 +365,9 @@ private fun ReceiveScreen() {
             init(Rtc.egl.eglBaseContext, null, EglBase.CONFIG_PLAIN, videoDrawer())
         }
     }
-    val receiver = remember { Receiver(context.applicationContext, renderer) }
+    val receiver = remember { Receiving.receiver(context) }
     val state by receiver.state.collectAsState()
+    val showsPicture = state.sender != null && !state.soundOnly
     var addresses by remember { mutableStateOf(emptyList<String>()) }
     val settings = remember { settings(context) }
     var showStats by remember { mutableStateOf(settings.getBoolean("stats", true)) }
@@ -363,7 +384,7 @@ private fun ReceiveScreen() {
         showHint = false
     }
     // Lets the remote's OK button open the menu.
-    LaunchedEffect(state.sender, menuOpen) { if (state.sender != null && !menuOpen) picture.requestFocus() }
+    LaunchedEffect(showsPicture, menuOpen) { if (showsPicture && !menuOpen) picture.requestFocus() }
 
     LaunchedEffect(fill) {
         // Only fills while both are sideways or both upright. Otherwise most of the picture would be cut off.
@@ -374,7 +395,6 @@ private fun ReceiveScreen() {
         renderer.requestLayout()
     }
 
-    LaunchedEffect(Unit) { receiver.run() }
     LaunchedEffect(Unit) {
         while (true) {
             addresses = Receiver.localAddresses()
@@ -382,12 +402,26 @@ private fun ReceiveScreen() {
         }
     }
     DisposableEffect(Unit) {
-        val window = (context as ComponentActivity).window
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        receiver.screen = renderer
+        Receiving.hold(context)
         onDispose {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            Receiving.release()
+            if (receiver.screen === renderer) receiver.screen = null
             renderer.release()
         }
+    }
+    val window = (context as ComponentActivity).window
+    DisposableEffect(state.playsSound) {
+        if (!state.playsSound) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+    DisposableEffect(showsPicture) {
+        val bars = WindowCompat.getInsetsController(window, window.decorView)
+        if (showsPicture) {
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { bars.show(WindowInsetsCompat.Type.systemBars()) }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -410,7 +444,7 @@ private fun ReceiveScreen() {
                 state.pairing?.let {
                     Text("Pair with ${it.sender}", color = Brand.Cream, fontSize = 32.sp)
                     Text(it.pin.chunked(3).joinToString(" "), color = Brand.Cream, fontSize = 72.sp, lineHeight = 80.sp)
-                    Text("Type this PIN on your phone. If you didn't start this, ignore it.", color = Brand.Cream, fontSize = 20.sp)
+                    Text("Type this PIN on ${it.sender}. If you didn't start this, ignore it.", color = Brand.Cream, fontSize = 20.sp)
                     return@Column
                 }
                 Text(if (state.error == null) "Ready to receive" else "Not ready yet", color = Brand.Cream, fontSize = 32.sp)
@@ -420,12 +454,14 @@ private fun ReceiveScreen() {
                 )
                 if (state.error == null) {
                     Text(
-                        "Open ${stringResource(R.string.app_name)} on your phone and pick ${deviceName(context)}, or type this address",
+                        "Open ${stringResource(R.string.app_name)} on the other device and pick ${deviceName(context)}, or type this address",
                         color = Brand.Cream, fontSize = 20.sp, textAlign = TextAlign.Center,
                     )
                     ForgetPhones()
                 }
             }
+        } else if (state.soundOnly) {
+            SoundScreen(state, showStats, onPause = { scope.launch { receiver.setPaused(it) } }, onStop = receiver::stopCast)
         } else {
             Box(
                 Modifier.fillMaxSize().focusRequester(picture)
@@ -476,6 +512,35 @@ private fun ReceiveScreen() {
     }
 }
 
+@Composable
+private fun SoundScreen(state: ReceiverState, showStats: Boolean, onPause: (Boolean) -> Unit, onStop: () -> Unit) {
+    val context = LocalContext.current
+    // Without it the sound still plays, but there is no notification to stop it from.
+    val askToNotify = rememberLauncherForActivityResult(RequestPermission()) {}
+    LaunchedEffect(Unit) {
+        val missing = Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (missing) askToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    Column(
+        Modifier.fillMaxSize().background(Brand.Dark).verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Image(painterResource(R.drawable.icon_foreground), contentDescription = null, Modifier.size(96.dp))
+        Text(SoundService.soundTitle(state), color = Brand.Cream, fontSize = 28.sp, lineHeight = 36.sp, textAlign = TextAlign.Center)
+        Text(
+            "Keeps playing while this device is locked or you use other apps.",
+            color = Brand.Cream, fontSize = 16.sp, textAlign = TextAlign.Center,
+        )
+        if (!state.lost) MenuButton(if (state.paused) "Resume" else "Pause", Modifier.width(240.dp)) { onPause(!state.paused) }
+        MenuButton("Stop", Modifier.width(240.dp), onClick = onStop)
+        if (showStats && !state.paused && !state.lost) {
+            Text(state.stats, color = Brand.Cream, fontSize = 12.sp, textAlign = TextAlign.Center)
+        }
+    }
+}
+
 /** Asks twice, as every phone then has to pair again. */
 @Composable
 private fun ForgetPhones() {
@@ -483,7 +548,7 @@ private fun ForgetPhones() {
     var count by remember { mutableIntStateOf(store.count()) }
     var sure by remember { mutableStateOf(false) }
     if (count == 0) return
-    val phones = if (count == 1) "1 paired phone" else "$count paired phones"
+    val phones = if (count == 1) "1 paired device" else "$count paired devices"
     MenuButton(if (sure) "Press again to forget $phones" else "Forget $phones") {
         if (sure) {
             store.forgetAll()

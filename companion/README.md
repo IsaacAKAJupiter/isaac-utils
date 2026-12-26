@@ -1,6 +1,6 @@
 # isaacs-simple-screencast
 
-Mirrors an Android phone to a Fire Stick, or any other Android device, over your Wi-Fi. No Chromecast, account or cloud server.
+Mirrors an Android phone to a Fire Stick, or any other Android device, over your Wi-Fi. Also plays a Windows PC's sound on your phone. No Chromecast, account or cloud server.
 
 > [!WARNING]
 > This project was heavily created with AI. It is a personal tool, shared as is.
@@ -42,7 +42,7 @@ adb -d install -r isaacs-simple-screencast.apk
 
 To cast without opening the app, tap **Add a button to Quick Settings** in it (Android 13 or newer; on older versions, edit Quick Settings yourself). The **Cast to TV** button casts to the TV you used last, and stops the cast when tapped again. Hold it to open the app.
 
-To make every phone pair again, use **Forget paired phones** on the TV's waiting screen. Both devices need the same version of the app.
+To make every phone pair again, use **Forget paired devices** on the TV's waiting screen. Both devices need the same version of the app.
 
 Turn on **Play sound on the TV** to send sound too (Android 10 or newer). It mutes the phone while casting. Android asks for the microphone permission, but the microphone is never started. Some apps block sound capture and stay silent.
 
@@ -64,6 +64,18 @@ The line at the top of the TV shows how the cast is doing:
 | freezes | not climbing |
 | sound | a level in dB while something plays |
 
+## Play a PC's sound on your phone
+
+For a PC without speakers. The phone keeps playing while it's locked or you use other apps.
+
+1. On the phone, open the app and tap **Receive on this device**.
+2. On the PC, start `isaacs-simple-screencast.exe`. It has no window, only an icon near the clock.
+3. Click the icon, then **Play sound on** your phone. The first time, type the PIN the phone shows.
+
+To stop, click the same line again, or use the notification on the phone. If the PC sleeps or the Wi-Fi drops, the phone waits up to an hour for the sound to come back. After that, open the app on it again.
+
+**Start with Windows** in the same menu starts the app when you sign in, and carries on playing if it was on.
+
 ## Build
 
 Needs the Android SDK and JDK 17 or newer.
@@ -74,8 +86,19 @@ Needs the Android SDK and JDK 17 or newer.
 
 - `core`: connection protocol, with no Android code, so other platforms can use it
 - `app`: the Android sender and receiver
+- `pc`: the Windows tray app, in Go. It speaks the same protocol as `core`
 
 The app is built to `app/build/outputs/apk/debug/app-debug.apk`.
+
+The Windows app needs [Go](https://go.dev/dl/). From `pc`:
+
+```powershell
+go test .
+```
+
+```powershell
+go build -ldflags "-H=windowsgui -s -w" -o ../isaacs-simple-screencast.exe .
+```
 
 ### Release
 

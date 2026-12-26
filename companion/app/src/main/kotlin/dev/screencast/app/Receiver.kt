@@ -37,20 +37,31 @@ import org.webrtc.VideoTrack
 
 data class ReceiverState(
     val sender: String? = null,
+    /** The sender sends no picture. */
+    val soundOnly: Boolean = false,
     val stats: String = "",
     val error: String? = null,
     val paused: Boolean = false,
     /** The connection dropped, and the sender may still come back. */
     val lost: Boolean = false,
     val pairing: PairingRequest? = null,
-)
+) {
+    val playsSound: Boolean get() = sender != null && soundOnly
+}
 
 data class PairingRequest(val sender: String, val pin: String)
 
+/** How long to wait for a sender of only sound, such as a PC that went to sleep. */
+private const val SOUND_WAIT_MS = 60 * 60_000L
+
 /** Waits for senders and shows whichever connected most recently. */
 @OptIn(ExperimentalCoroutinesApi::class) // For reading a result that is already in.
-class Receiver(private val context: Context, private val screen: VideoSink) {
+class Receiver(private val context: Context) {
     val state = MutableStateFlow(ReceiverState())
+
+    /** Where the picture goes. */
+    @Volatile var screen: VideoSink? = null
+    private val toScreen = VideoSink { screen?.onFrame(it) }
 
     private class Session(val signaling: SignalingConnection) {
         /** Whether the connection was lost, rather than ended by someone. */
@@ -141,7 +152,7 @@ class Receiver(private val context: Context, private val screen: VideoSink) {
                     }
                     when {
                         before.sender != null -> "Another cast is playing. Stop it, then pair."
-                        before.pairing != null -> "Another phone is pairing. Try again in a moment."
+                        before.pairing != null -> "Another device is pairing. Try again in a moment."
                         else -> null.also { showing = request }
                     }
                 }
@@ -170,7 +181,7 @@ class Receiver(private val context: Context, private val screen: VideoSink) {
                     else -> Unit
                 }
             },
-            onVideo = { video = it; it.addSink(screen) },
+            onVideo = { video = it; it.addSink(toScreen) },
         )) ?: return
 
         this.session = session
@@ -181,6 +192,7 @@ class Receiver(private val context: Context, private val screen: VideoSink) {
                         while (true) {
                             when (val message = signaling.receive()) {
                                 is Message.Offer -> {
+                                    state.update { it.copy(soundOnly = "m=video" !in message.sdp) }
                                     peer.setRemote(SessionDescription.Type.OFFER, message.sdp)
                                     val answer = peer.answer()
                                         .let { SessionDescription(it.type, askForStereo(it.description)) }
@@ -211,13 +223,14 @@ class Receiver(private val context: Context, private val screen: VideoSink) {
             }
             if (lost && state.value.sender != null) {
                 state.update { it.copy(lost = true) }
-                // A bit longer than the sender keeps trying, as this side may notice first.
-                withTimeoutOrNull(RECONNECT_MS + 15_000) { session.stoppedHere.await() }
+                // A bit longer than a phone keeps trying, as this side may notice first.
+                val wait = if (state.value.soundOnly) SOUND_WAIT_MS else RECONNECT_MS + 15_000
+                withTimeoutOrNull(wait) { session.stoppedHere.await() }
             }
             state.value = ReceiverState()
         } finally {
             this.session = null
-            video?.removeSink(screen)
+            video?.removeSink(toScreen)
             peer.dispose()
         }
     }
