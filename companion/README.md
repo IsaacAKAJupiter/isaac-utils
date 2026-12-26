@@ -40,6 +40,8 @@ adb -d install -r isaacs-simple-screencast.apk
 3. The first time, type the PIN from the TV.
 4. To stop, use the app or its notification.
 
+To cast without opening the app, tap **Add a button to Quick Settings** in it (Android 13 or newer; on older versions, edit Quick Settings yourself). The **Cast to TV** button casts to the TV you used last, and stops the cast when tapped again. Hold it to open the app.
+
 To make every phone pair again, use **Forget paired phones** on the TV's waiting screen. Both devices need the same version of the app.
 
 Turn on **Play sound on the TV** to send sound too (Android 10 or newer). It mutes the phone while casting. Android asks for the microphone permission, but the microphone is never started. Some apps block sound capture and stay silent.

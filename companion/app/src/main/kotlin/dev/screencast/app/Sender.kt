@@ -101,6 +101,7 @@ suspend fun send(
         } else {
             first.prove()
         }
+        rememberReceiver(context, FoundReceiver(receiverId, receiverName, address))
         stream(first)
     }
     if (!end.wasConnected) return@withContext end.reason

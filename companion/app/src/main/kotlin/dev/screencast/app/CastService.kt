@@ -19,6 +19,7 @@ import android.os.Looper
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
+import android.widget.Toast
 import dev.screencast.core.Address
 import dev.screencast.core.Quality
 import dev.screencast.core.RejectedException
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -92,17 +94,22 @@ class CastService : Service() {
         paused.value = false
         pins.tryReceive() // Drops one left over from an earlier cast.
         scope.launch {
-            combine(sound, state.map(::isReconnecting)) { on, lost -> on to lost }
+            combine(sound, state.filter { it !is CastState.Idle }.map(::title)) { on, title -> on to title }
                 .distinctUntilChanged().drop(1)
                 .collect { getSystemService(NotificationManager::class.java).notify(1, notification()) }
         }
-        job = scope.launch { state.value = CastState.Idle(cast(address, projection)) }
+        val fromTile = intent.getBooleanExtra(EXTRA_FROM_TILE, false)
+        job = scope.launch {
+            val message = cast(address, projection, fromTile)
+            state.value = CastState.Idle(message)
+            if (fromTile && message != null) toast(message) // The app isn't open to show it.
+        }
             .also { it.invokeOnCompletion { stopSelf() } }
         return START_NOT_STICKY
     }
 
     /** Returns a message to show, or null if the user ended the cast. */
-    private suspend fun cast(address: Address, projection: MediaProjection): String? {
+    private suspend fun cast(address: Address, projection: MediaProjection, fromTile: Boolean): String? {
         val source = Rtc.factory(this).createVideoSource(false)
         val capture = ScreenCapturer(projection, source)
         capturer = capture
@@ -115,6 +122,7 @@ class CastService : Service() {
         return try {
             send(this, address, source, projection, sound, quality, paused, askPin = { receiver, lastWasWrong ->
                 state.value = CastState.Pairing(receiver, lastWasWrong)
+                if (fromTile) toast(title(state.value))
                 pins.receive().also { state.value = CastState.Connecting }
             }, onLink = { works ->
                 state.update { (it as? CastState.Casting)?.copy(reconnecting = !works) ?: it }
@@ -129,7 +137,7 @@ class CastService : Service() {
             e.message
         } catch (e: IOException) {
             Log.w(TAG, "Could not connect", e)
-            "Could not connect to ${address.host}. Is the app open on the TV, and are both on the same Wi-Fi?"
+            "Could not connect. Open the app on the TV, on the same Wi-Fi."
         } catch (e: Exception) {
             Log.e(TAG, "Cast failed", e)
             "Casting failed: ${e.message}"
@@ -160,6 +168,9 @@ class CastService : Service() {
         return VideoSize(metrics.widthPixels, metrics.heightPixels)
     }
 
+    /** Android only allows this from the main thread, and [send] asks for the PIN from another. */
+    private fun toast(text: String) = Handler(Looper.getMainLooper()).post { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+
     private fun notification(): Notification {
         val stop = PendingIntent.getService(this, 0, stopIntent(this), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(
@@ -175,7 +186,7 @@ class CastService : Service() {
         }
         return builder
             .setSmallIcon(R.drawable.ic_cast)
-            .setContentTitle(if (isReconnecting(state.value)) "Reconnecting to the TV…" else "Casting your screen")
+            .setContentTitle(title(state.value))
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
@@ -202,8 +213,16 @@ class CastService : Service() {
         private const val ACTION_SOUND = "sound"
         private const val EXTRA_ADDRESS = "address"
         private const val EXTRA_PERMISSION = "permission"
+        private const val EXTRA_FROM_TILE = "fromTile"
 
         val state = MutableStateFlow<CastState>(CastState.Idle())
+        private fun title(state: CastState) = when (state) {
+            is CastState.Idle -> "Not casting"
+            is CastState.Connecting -> "Connecting to the TV…"
+            is CastState.Pairing -> "Open the app to type the PIN shown on ${state.receiver}"
+            is CastState.Casting -> if (state.reconnecting) "Reconnecting to ${state.receiver}…" else "Casting to ${state.receiver}"
+        }
+
         private fun isReconnecting(state: CastState) = state is CastState.Casting && state.reconnecting
 
         val sound = MutableStateFlow(false)
@@ -237,10 +256,14 @@ class CastService : Service() {
             if (state.value is CastState.Idle) PhoneSpeaker.setMuted(context, false)
         }
 
-        fun startIntent(context: Context, address: String, permission: Intent): Intent =
-            Intent(context, CastService::class.java)
-                .putExtra(EXTRA_ADDRESS, address)
+        /** Starts casting, once the user has given [permission] to capture the screen. */
+        fun start(context: Context, address: Address, permission: Intent, fromTile: Boolean = false) {
+            val intent = Intent(context, CastService::class.java)
+                .putExtra(EXTRA_ADDRESS, "${address.host}:${address.port}")
                 .putExtra(EXTRA_PERMISSION, permission)
+                .putExtra(EXTRA_FROM_TILE, fromTile)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+        }
 
         fun stopIntent(context: Context): Intent = Intent(context, CastService::class.java).setAction(ACTION_STOP)
     }

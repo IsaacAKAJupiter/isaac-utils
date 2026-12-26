@@ -121,8 +121,7 @@ private fun SendScreen(onReceive: () -> Unit) {
 
     val askToCapture = rememberLauncherForActivityResult(StartActivityForResult()) { result ->
         result.data?.let { permission ->
-            val intent = CastService.startIntent(context, target, permission)
-            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
+            Address.parse(target)?.let { CastService.start(context, it, permission) }
         }
     }
     fun capture() = askToCapture.launch(captureIntent(context))
@@ -151,6 +150,7 @@ private fun SendScreen(onReceive: () -> Unit) {
                 OutlinedButton(onClick = onReceive, modifier = Modifier.fillMaxWidth()) {
                     Text("Receive on this device")
                 }
+                TileOffer()
             }
             is CastState.Connecting -> {
                 Text("Connecting…")
@@ -309,6 +309,17 @@ private fun Choice(title: String, options: List<Int>, selected: Int, label: (Int
 }
 
 @Composable
+private fun TileOffer() {
+    val context = LocalContext.current
+    var offered by remember { mutableStateOf(CastTile.canOffer(context)) }
+    if (offered && Build.VERSION.SDK_INT >= 33) {
+        TextButton(onClick = { CastTile.offer(context, onAdded = { offered = false }) }) {
+            Text("Add a button to Quick Settings")
+        }
+    }
+}
+
+@Composable
 private fun StopButton() {
     val context = LocalContext.current
     BrandButton(onClick = { context.startService(CastService.stopIntent(context)) }) {
@@ -317,7 +328,7 @@ private fun StopButton() {
 }
 
 /** Asks for the whole screen, skipping Android 14's "one app or everything" choice. */
-private fun captureIntent(context: Context): Intent {
+fun captureIntent(context: Context): Intent {
     val manager = context.getSystemService(MediaProjectionManager::class.java)
     return if (Build.VERSION.SDK_INT >= 34) {
         manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
