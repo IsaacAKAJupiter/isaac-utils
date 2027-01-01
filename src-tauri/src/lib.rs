@@ -282,6 +282,7 @@ fn make_tray(app: &tauri::App) -> Result<(), tauri::Error> {
                 }
             }
             "quit" => {
+                app.state::<cast::Cast>().quit();
                 app.cleanup_before_exit();
                 std::process::exit(0);
             }

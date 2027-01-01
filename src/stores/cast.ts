@@ -50,8 +50,8 @@ export interface CastState {
 
 type CastEvent =
     | { event: 'state'; state: CastState }
-    | { event: 'thumbnails'; images?: Record<string, string> }
-    | { event: 'busy' | 'open' | 'ended' };
+    | { event: 'thumbnails'; images: Record<string, string> }
+    | { event: 'open' };
 
 export type CastCommand =
     | { do: 'state' | 'stop' | 'thumbnails' | 'identify' }
@@ -68,11 +68,11 @@ export type CastCommand =
           Pick<CastState, 'paused' | 'sound' | 'monitor'> & CastQuality
       >);
 
-/** Null until the casting program has started. */
+/** Null until casting is ready. */
 export const castState = writable<CastState | null>(null);
 /** Pictures of the monitors, by name. */
 export const castThumbnails = writable<Record<string, string>>({});
-/** Why the casting program isn't running. */
+/** Why casting isn't ready. */
 export const castProblem = writable<string | null>(null);
 
 export const isCasting = derived(
@@ -80,27 +80,34 @@ export const isCasting = derived(
     (state) => !!state && state.phase !== 'off'
 );
 
-export async function startCastProgram() {
+export async function startCast() {
     castProblem.set(null);
     try {
         await invoke('c_cast_start');
         await sendCast({ do: 'state' });
     } catch (e) {
-        // If it ended by itself, it may have said why already.
-        castProblem.update((p) => p ?? `Casting could not start: ${e}`);
+        castProblem.set(`${e}`);
     }
+}
+
+/** Ends casting for an update, after telling the receiver. */
+export async function quitCast() {
+    await invoke('c_cast_quit');
+    castState.set(null);
+    castThumbnails.set({});
+    castProblem.set('Casting was stopped for the update.');
 }
 
 export async function sendCast(message: CastCommand) {
     await invoke('c_cast_send', { message });
 }
 
-/** Listens to the casting program, and carries on with sound that was on when the app closed. */
+/** Listens to what casting reports, and carries on with sound that was on when the app closed. */
 export async function initCast() {
     const unlisten = await listen<CastEvent>('e_cast', ({ payload }) =>
         handleCastEvent(payload)
     );
-    if (await invoke<boolean>('c_cast_should_resume')) await startCastProgram();
+    if (await invoke<boolean>('c_cast_should_resume')) await startCast();
     return unlisten;
 }
 
@@ -115,12 +122,7 @@ async function handleCastEvent(event: CastEvent) {
             break;
         }
         case 'thumbnails':
-            castThumbnails.set(event.images ?? {});
-            break;
-        case 'busy':
-            castProblem.set(
-                "Isaac's Simple Screencast is already running on its own. Right-click its icon near the clock and quit it, then try again."
-            );
+            castThumbnails.set(event.images);
             break;
         case 'open': {
             // Someone started the separate app, which leaves it to this one.
@@ -130,11 +132,6 @@ async function handleCastEvent(event: CastEvent) {
             await window.setFocus();
             break;
         }
-        case 'ended':
-            castState.set(null);
-            castThumbnails.set({});
-            castProblem.update((p) => p ?? 'Casting has stopped running.');
-            break;
     }
 }
 

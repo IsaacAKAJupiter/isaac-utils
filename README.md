@@ -30,7 +30,13 @@ This starts the app if it isn't running yet. On Wayland the shortcuts set in the
 
 ## Updating packages
 
-Only use releases that are at least 7 days old. pnpm enforces this (`minimumReleaseAge` in `pnpm-workspace.yaml`), but Cargo and Go do not, so check the dates of what they pick.
+Only use releases that are at least 7 days old. pnpm enforces this (`minimumReleaseAge` in `pnpm-workspace.yaml`), but Cargo does not, so check the dates of what it picks.
+
+## Testing
+
+Run `cargo test --workspace` in `src-tauri`. On Windows, this also casts the PC's screen and sound to a stand-in for a phone, so it needs a monitor, a graphics card and a network.
+
+To cast without opening the app, run `cargo run -p cast --example console -- <settings file>`, and type commands such as `{"do":"state"}`. `Command` in `src-tauri/cast/src/caster.rs` has them all.
 
 ## Building
 
@@ -38,9 +44,9 @@ This is a rough draft for local building requirements. Also does not include the
 
 ### Windows
 
-- Install rust, node, pnpm, and go.
+- Install rust, node, pnpm, and CMake.
+- Install the Visual Studio Build Tools with "Desktop development with C++".
 - Run `pnpm i`.
-- Run `pnpm build:cast <folder of isaacs-simple-screencast>`. This builds the program that casts, and is only needed again when that changes.
 - Run `pnpm build`.
 
 ### Linux

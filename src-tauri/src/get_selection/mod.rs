@@ -25,14 +25,6 @@ use windows::get_text as _get_text;
 /// Get the text selected by the cursor
 ///
 /// Return empty string if no text is selected or error occurred
-/// # Example
-///
-/// ```
-/// use selection::get_text;
-///
-/// let text = get_text();
-/// println!("{}", text);
-/// ```
 pub fn get_text() -> String {
     _get_text().trim().to_owned()
 }

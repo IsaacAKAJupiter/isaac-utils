@@ -3,6 +3,7 @@ import { ask, message } from '@tauri-apps/plugin-dialog';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { addAlert } from '../stores/alert';
+import { quitCast } from '../stores/cast';
 
 export async function copy(value: string | number, alert: boolean) {
     const success = await invoke<boolean>('c_copy', { value: `${value}` });
@@ -60,8 +61,8 @@ export async function checkForAppUpdates(onUserClick: boolean = false) {
         }
     );
     if (yes) {
-        // The installer can't replace the casting program while it runs.
-        await invoke('c_cast_quit').catch(console.error);
+        // The installer ends the app before it could tell the receiver.
+        await quitCast().catch(console.error);
         await update.downloadAndInstall();
         await relaunch();
     }

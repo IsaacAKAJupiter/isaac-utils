@@ -6,7 +6,6 @@
     "scripts": {
         "dev": "vite dev",
         "vite:build": "vite build",
-        "build:cast": "node scripts/build-cast.js",
         "build": "cross-env TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/isaac-utils.key tauri build",
         "build:nostrip": "cross-env TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/isaac-utils.key NO_STRIP=true tauri build",
         "build:verbose": "cross-env TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/isaac-utils.key tauri build --verbose",

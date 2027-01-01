@@ -3,14 +3,14 @@
     import {
         castProblem,
         castState,
-        startCastProgram,
+        startCast,
     } from '../../stores/cast';
     import Receivers from './receivers.svelte';
     import Source from './source.svelte';
     import Status from './status.svelte';
 
     onMount(() => {
-        if (!$castState) startCastProgram();
+        if (!$castState) startCast();
     });
 </script>
 
@@ -25,7 +25,7 @@
         {:else if $castProblem}
             <div class="bg-accent rounded-sm p-4">
                 <p class="mb-4">{$castProblem}</p>
-                <button class="main-btn" onclick={startCastProgram}>
+                <button class="main-btn" onclick={startCast}>
                     Try Again
                 </button>
             </div>
