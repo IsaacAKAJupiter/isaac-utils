@@ -1,5 +1,6 @@
 <script lang="ts">
     import { window } from '@tauri-apps/api';
+    import { invoke } from '@tauri-apps/api/core';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
     import {
         isRegistered,
@@ -11,10 +12,12 @@
     import Alerts from '../../components/alerts/alerts.svelte';
     import SettingsBase from '../../components/settings/base.svelte';
     import Sidenav from '../../components/sidenav.svelte';
+    import { addAlert } from '../../stores/alert';
     import { configShortcutLastChange, configStore } from '../../stores/config';
     import { isMinimized } from '../../stores/main-window';
-    import { tools } from '../../tools';
+    import { actions, tools } from '../../tools';
     import { getConfig } from '../../util/config';
+    import { sendNotification } from '../../util/notification';
     import { checkForAppUpdates } from '../../util/tauri';
     import { handleP2PReceiveMessage } from '../../util/ws';
 
@@ -23,20 +26,52 @@
     let onResizeUnlisten: UnlistenFn;
     let updateCheckUnlisten: UnlistenFn;
     let p2pUnlisten: UnlistenFn;
+    let actionUnlisten: UnlistenFn;
     let configShortcutChangeUnsubscriber: Unsubscriber;
 
     async function registerShortcuts() {
         if (!$configStore) return;
 
-        for (const shortcut of tools.flatMap((t) => t.shortcuts ?? [])) {
-            const keys = $configStore.shortcuts[shortcut.key];
-            if (await isRegistered(keys)) continue;
+        for (const action of actions) {
+            if (!action.shortcut) continue;
 
-            await register(keys, (event) => {
-                if (event.state === 'Released' && $configStore) {
-                    shortcut.run($configStore);
-                }
+            const keys = $configStore.shortcuts[action.shortcut];
+            try {
+                if (await isRegistered(keys)) continue;
+
+                await register(keys, (event) => {
+                    if (event.state === 'Released') runAction(action.id);
+                });
+            } catch (e) {
+                // Another app may have it, and Wayland has no support for them.
+                console.error(e);
+                addAlert({
+                    type: 'error',
+                    message: `Could not register the shortcut ${keys}.`,
+                    timeout: 7500,
+                });
+            }
+        }
+    }
+
+    function runAction(id: string) {
+        if (!$configStore) return;
+
+        const action = actions.find((a) => a.id === id);
+        if (!action) {
+            sendNotification({
+                title: 'Unknown Action',
+                body: `There is no action called ${id}.`,
             });
+            return;
+        }
+
+        action.run($configStore);
+    }
+
+    async function runRequestedActions() {
+        for (const id of await invoke<string[]>('c_take_actions')) {
+            runAction(id);
         }
     }
 
@@ -48,9 +83,8 @@
 
     onMount(async () => {
         await getConfig();
-        await registerShortcuts();
 
-        // Listen for shortcut changes.
+        // Register shortcuts, now and whenever they change.
         configShortcutChangeUnsubscriber =
             configShortcutLastChange.subscribe(reregisterShortcuts);
 
@@ -74,12 +108,20 @@
                 handleP2PReceiveMessage(event.payload);
             }
         );
+
+        // Show the actions in the tray menu, and run the ones asked for from there or the command line.
+        invoke('c_set_tray_actions', {
+            actions: actions.map(({ id, name }) => ({ id, name })),
+        });
+        actionUnlisten = await listen('e_action', runRequestedActions);
+        await runRequestedActions();
     });
 
     onDestroy(() => {
         onResizeUnlisten?.();
         updateCheckUnlisten?.();
         p2pUnlisten?.();
+        actionUnlisten?.();
         configShortcutChangeUnsubscriber?.();
     });
 </script>

@@ -2,11 +2,15 @@ import type { Component, ComponentProps } from 'svelte';
 import type Icon from '../components/icon.svelte';
 import type { Config } from '../util/config';
 
-export interface ToolShortcut {
-    /** Which entry of `config.shortcuts` holds the key combination. */
-    key: keyof Config['shortcuts'];
-    /** Runs when the shortcut is released, with the current config. */
-    run: (config: Config) => void;
+/** Something a tool can do from a shortcut, the tray menu or `isaac-utils --action <id>`. */
+export interface ToolAction {
+    /** Unique across all tools. Users bind it to keys, so keep it stable. */
+    id: string;
+    /** Shown in the tray menu. */
+    name: string;
+    /** Which entry of `config.shortcuts` holds its key combination. */
+    shortcut?: keyof Config['shortcuts'];
+    run: (config: Config) => unknown;
 }
 
 export interface Tool {
@@ -16,5 +20,5 @@ export interface Tool {
     name: string;
     component: Component;
     icon?: ComponentProps<typeof Icon>['name'];
-    shortcuts?: ToolShortcut[];
+    actions?: ToolAction[];
 }

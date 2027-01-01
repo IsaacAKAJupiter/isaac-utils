@@ -12,9 +12,11 @@ export const tools: Tool[] = [
         id: 'unix',
         name: 'unix',
         component: Unix,
-        shortcuts: [
+        actions: [
             {
-                key: 'unixToReadable',
+                id: 'unix-popup',
+                name: 'Convert Selected Timestamp',
+                shortcut: 'unixToReadable',
                 run: (config) => invoke('c_unix_to_readable', { config }),
             },
         ],
@@ -24,3 +26,5 @@ export const tools: Tool[] = [
     { id: 'barcode', name: 'barcode', component: Barcode },
     { id: 'base64', name: 'base64', component: Base64 },
 ];
+
+export const actions = tools.flatMap((tool) => tool.actions ?? []);

@@ -1,6 +1,7 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
 mod get_selection;
 mod ws;
 
@@ -10,17 +11,19 @@ use futures::future::join_all;
 use ipnet::Ipv4Net;
 use serde_json::json;
 use std::{
-    fs::OpenOptions, io::{BufWriter, Write}, net::{IpAddr, Ipv4Addr, SocketAddr}, path::{Path, PathBuf}, str::FromStr
+    fs::OpenOptions, io::{BufWriter, Write}, net::{IpAddr, Ipv4Addr, SocketAddr}, path::{Path, PathBuf}, str::FromStr, sync::Mutex
 };
 use tauri::{
     include_image,
-    menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
+    menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager,
+    AppHandle, Emitter, Manager, State, Wry,
 };
 use tauri_plugin_global_shortcut::Shortcut;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Result;
+
+const TRAY_ID: &str = "main";
 
 async fn scan_port(target: Ipv4Addr, port: u16, timeout: u64) -> (Ipv4Addr, bool) {
     let timeout = tokio::time::Duration::from_secs(timeout);
@@ -34,8 +37,21 @@ async fn scan_port(target: Ipv4Addr, port: u16, timeout: u64) -> (Ipv4Addr, bool
     return (target, result);
 }
 
+/// What the unix popup should show next. Kept until it asks, as it may still be loading.
+#[derive(Default)]
+struct UnixPopup(Mutex<Option<serde_json::Value>>);
+
 #[tauri::command]
-fn c_unix_to_readable(config: serde_json::Map<String, serde_json::Value>, app: AppHandle) {
+fn c_take_unix_popup(popup: State<UnixPopup>) -> Option<serde_json::Value> {
+    popup.0.lock().unwrap().take()
+}
+
+#[tauri::command]
+fn c_unix_to_readable(
+    config: serde_json::Map<String, serde_json::Value>,
+    popup: State<UnixPopup>,
+    app: AppHandle,
+) {
     // Get the selected content.
     let content = get_selection::get_text();
 
@@ -44,11 +60,9 @@ fn c_unix_to_readable(config: serde_json::Map<String, serde_json::Value>, app: A
     match parsed {
         Ok(f) => {
             // Show the unix popup window.
+            *popup.0.lock().unwrap() = Some(json!({"number": f as i64, "config": config}));
             if let Some(window) = app.get_webview_window("unix_popup") {
-                let _ = window.emit(
-                    "e_unix_popup",
-                    json!({"number": f as i64, "config": config}),
-                );
+                let _ = window.emit("e_unix_popup", ());
             }
         }
         Err(_) => {}
@@ -208,16 +222,44 @@ async fn c_save_file(path: String, name: String, data: Vec<u8>) -> bool {
     }
 }
 
-fn make_tray(app: &tauri::App) -> Result<(), tauri::Error> {
+fn make_tray_menu(
+    app: &AppHandle,
+    actions: &[actions::TrayAction],
+) -> Result<Menu<Wry>, tauri::Error> {
     let show_hide = MenuItemBuilder::with_id("show_hide", "Show/Hide").build(app)?;
     let divider = PredefinedMenuItem::separator(app)?;
     let check_for_update =
         MenuItemBuilder::with_id("check_for_update", "Check for Update").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
-    let menu = MenuBuilder::new(app)
-        .items(&[&show_hide, &divider, &check_for_update, &quit])
-        .build()?;
-    let _tray = TrayIconBuilder::new()
+
+    let mut menu = MenuBuilder::new(app).items(&[&show_hide, &divider]);
+    for action in actions {
+        menu = menu.text(
+            format!("{}{}", actions::MENU_PREFIX, action.id),
+            &action.name,
+        );
+    }
+    if !actions.is_empty() {
+        menu = menu.separator();
+    }
+    menu.items(&[&check_for_update, &quit]).build()
+}
+
+/// The frontend sends the actions, as its tool registry has the list.
+#[tauri::command]
+fn c_set_tray_actions(actions: Vec<actions::TrayAction>, app: AppHandle) {
+    let result = make_tray_menu(&app, &actions).and_then(|menu| match app.tray_by_id(TRAY_ID) {
+        Some(tray) => tray.set_menu(Some(menu)),
+        None => Ok(()),
+    });
+    if let Err(e) = result {
+        eprintln!("Could not update the tray menu: {}", e);
+    }
+}
+
+fn make_tray(app: &tauri::App) -> Result<(), tauri::Error> {
+    let menu = make_tray_menu(app.handle(), &[])?;
+    let _tray = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show_hide" => {
@@ -239,7 +281,13 @@ fn make_tray(app: &tauri::App) -> Result<(), tauri::Error> {
                 app.cleanup_before_exit();
                 std::process::exit(0);
             }
-            _ => (),
+            id => {
+                if let Some(action) = id.strip_prefix(actions::MENU_PREFIX) {
+                    #[cfg(windows)]
+                    actions::focus_previous_app();
+                    actions::request(app, action.to_string());
+                }
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -268,6 +316,16 @@ fn show_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut context = tauri::generate_context!();
+
+    // If started for an action, don't get in the way of it with the main window.
+    let action = actions::from_args(&std::env::args().collect::<Vec<_>>());
+    if action.is_some() {
+        for window in &mut context.config_mut().app.windows {
+            window.visible = false;
+        }
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
@@ -278,10 +336,18 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            let _ = show_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            match actions::from_args(&args) {
+                Some(action) => actions::request(app, action),
+                None => show_main_window(app),
+            }
         }))
+        .manage(actions::Pending::default())
+        .manage(UnixPopup::default())
         .invoke_handler(tauri::generate_handler![
+            actions::c_take_actions,
+            c_set_tray_actions,
+            c_take_unix_popup,
             c_unix_to_readable,
             c_copy,
             c_valid_shortcut,
@@ -289,8 +355,12 @@ pub fn run() {
             c_get_hostname,
             c_save_file,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let _ = make_tray(&app);
+
+            if let Some(action) = action {
+                actions::request(app.handle(), action);
+            }
 
             let handler_clone = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -327,7 +397,7 @@ pub fn run() {
             }
             _ => {}
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application")
         .run(|_app_handle, event| match event {
             tauri::RunEvent::ExitRequested { api, .. } => api.prevent_exit(),

@@ -11,6 +11,20 @@ A collection of utilities made by and for Isaac (and maybe others).
 - Send files/text via a P2P transfer, store peers via contacts.
 - Port scan for available peers on the local network to send files/text to.
 
+## Actions
+
+Some tools have actions, which are in the tray menu. They can also be run from the command line:
+
+```sh
+isaac-utils --action unix-popup
+```
+
+| Action | What it does |
+|---|---|
+| `unix-popup` | Shows the highlighted unix timestamp as a date. |
+
+This starts the app if it isn't running yet. On Wayland the shortcuts set in the app don't work, so add a shortcut with this command in your desktop's keyboard settings instead. For the AppImage, use its full path in place of `isaac-utils`.
+
 ## Building
 
 This is a rough draft for local building requirements. Also does not include the certificate that `pnpm build` is looking for.
