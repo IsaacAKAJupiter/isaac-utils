@@ -1,6 +1,3 @@
-allowBuilds:
-  '@parcel/watcher': true
-  esbuild: true
-onlyBuiltDependencies:
-  - '@parcel/watcher'
-  - esbuild
+# Waits 7 days (in minutes) before using a new release.
+minimumReleaseAge: 10080
+minimumReleaseAgeStrict: true

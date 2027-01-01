@@ -50,7 +50,7 @@
     }
 </script>
 
-<div class="bg-accent rounded p-4 mb-4">
+<div class="bg-accent rounded-sm p-4 mb-4">
     {#if cast.pin}
         <form
             class="flex flex-wrap gap-2 items-center justify-between"
@@ -62,7 +62,7 @@
             <div class="flex gap-2 items-center">
                 <input
                     id="cast-pin"
-                    class="input !w-24 text-center"
+                    class="input w-24! text-center"
                     type="text"
                     inputmode="numeric"
                     autocomplete="off"
@@ -70,9 +70,9 @@
                     bind:value={pin}
                     bind:this={pinInput}
                 />
-                <button class="main-btn !w-24" type="submit">Pair</button>
+                <button class="main-btn w-24!" type="submit">Pair</button>
                 <button
-                    class="red-btn !w-24"
+                    class="red-btn w-24!"
                     type="button"
                     onclick={() => sendCast({ do: 'stop' })}
                 >
@@ -92,7 +92,7 @@
                 <div class="flex gap-2">
                     {#if cast.phase === 'casting'}
                         <button
-                            class="main-btn !w-24"
+                            class="main-btn w-24!"
                             onclick={() =>
                                 sendCast({
                                     do: 'choose',
@@ -103,7 +103,7 @@
                         </button>
                     {/if}
                     <button
-                        class="red-btn !w-24"
+                        class="red-btn w-24!"
                         onclick={() => sendCast({ do: 'stop' })}
                     >
                         Stop

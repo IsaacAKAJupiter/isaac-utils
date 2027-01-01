@@ -173,7 +173,7 @@
                                     {:else}
                                         <div class="flex justify-end">
                                             <button
-                                                class="main-btn !w-auto !px-2"
+                                                class="main-btn w-auto! px-2!"
                                                 onclick={() =>
                                                     getHostname(result.ip)}
                                             >

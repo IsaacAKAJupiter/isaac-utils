@@ -195,7 +195,7 @@
                         <div class="flex space-x-2 items-center mb-4 max-w-96">
                             <p>Contact:</p>
                             <select
-                                class="input !w-auto flex-1"
+                                class="input w-auto! flex-1"
                                 bind:value={fileChosenContact}
                             >
                                 {#each $configStore?.p2p.contacts ?? [] as contact}
@@ -227,7 +227,7 @@
                             >
                                 <p class="w-28">Custom IP:</p>
                                 <input
-                                    class="input !w-auto flex-1"
+                                    class="input w-auto! flex-1"
                                     type="text"
                                     bind:value={filePeer}
                                 />
@@ -245,7 +245,7 @@
                                     <p>:</p>
                                 </div>
                                 <input
-                                    class="input !w-auto flex-1"
+                                    class="input w-auto! flex-1"
                                     type="text"
                                     bind:value={fileContactName}
                                 />
@@ -338,7 +338,7 @@
                         <div class="flex space-x-2 items-center mb-4 max-w-96">
                             <p>Contact:</p>
                             <select
-                                class="input !w-auto flex-1"
+                                class="input w-auto! flex-1"
                                 bind:value={textChosenContact}
                             >
                                 {#each $configStore?.p2p.contacts ?? [] as contact}
@@ -370,7 +370,7 @@
                             >
                                 <p class="w-28">Custom IP:</p>
                                 <input
-                                    class="input !w-auto flex-1"
+                                    class="input w-auto! flex-1"
                                     type="text"
                                     bind:value={textPeer}
                                 />
@@ -388,7 +388,7 @@
                                     <p>:</p>
                                 </div>
                                 <input
-                                    class="input !w-auto flex-1"
+                                    class="input w-auto! flex-1"
                                     type="text"
                                     bind:value={textContactName}
                                 />

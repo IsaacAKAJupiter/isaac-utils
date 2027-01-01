@@ -23,7 +23,7 @@
             <Source cast={$castState} />
             <Receivers cast={$castState} />
         {:else if $castProblem}
-            <div class="bg-accent rounded p-4">
+            <div class="bg-accent rounded-sm p-4">
                 <p class="mb-4">{$castProblem}</p>
                 <button class="main-btn" onclick={startCastProgram}>
                     Try Again

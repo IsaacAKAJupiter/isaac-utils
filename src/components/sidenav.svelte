@@ -10,11 +10,11 @@
 
 <!-- Actual fixed sidenav to not have it scroll with the page. -->
 <div
-    class="fixed h-screen bg-[#231a18] border-r border-white border-opacity-50 py-2 space-y-4 w-16"
+    class="fixed h-screen bg-[#231a18] border-r border-white/50 py-2 space-y-4 w-16"
 >
     <div class="h-full flex flex-col">
         <div
-            class="border-b border-white border-opacity-50 pb-2 px-2 w-full flex flex-col items-center justify-center"
+            class="border-b border-white/50 pb-2 px-2 w-full flex flex-col items-center justify-center"
         >
             <img src="/favicon.png" alt="Icon" />
         </div>
@@ -22,7 +22,7 @@
         <div class="flex-1 overflow-auto scrollbar-thin">
             {#each tools as tool (tool.id)}
                 <button
-                    class="border-b border-white border-opacity-50 px-2 py-2 flex flex-col items-center justify-center w-full"
+                    class="border-b border-white/50 px-2 py-2 flex flex-col items-center justify-center w-full"
                     onclick={() => onPageChange(tool.id)}
                 >
                     {#if tool.icon}
@@ -37,7 +37,7 @@
         </div>
 
         <div
-            class="border-t border-white border-opacity-50 pt-2 px-2 w-full flex flex-col items-center justify-center"
+            class="border-t border-white/50 pt-2 px-2 w-full flex flex-col items-center justify-center"
         >
             <button onclick={() => onPageChange('settings')}>
                 <Icon name="settings" class="text-2xl" />

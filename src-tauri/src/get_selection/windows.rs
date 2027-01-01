@@ -53,7 +53,7 @@ fn get_text_by_automation() -> Result<String, Box<dyn Error>> {
     for i in 0..length {
         let text = unsafe { text_array.GetElement(i) }?;
         let str = unsafe { text.GetText(-1) }?;
-        let str = str.to_string();
+        let str = String::from_utf16_lossy(&str);
         target.push_str(&str);
     }
     Ok(target.trim().to_string())

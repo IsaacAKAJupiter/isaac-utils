@@ -36,7 +36,7 @@
     onDestroy(() => clearInterval(interval));
 </script>
 
-<div class="bg-accent rounded p-4 mb-4">
+<div class="bg-accent rounded-sm p-4 mb-4">
     <div class="flex flex-wrap gap-2 items-center justify-between">
         {#if cast.phase === 'off'}
             <Choices
@@ -53,7 +53,7 @@
         {/if}
         {#if picture}
             <button
-                class="border border-white border-opacity-50 hover:border-opacity-100 rounded px-3 py-1"
+                class="border border-white/50 hover:border-white rounded-sm px-3 py-1"
                 onclick={() => sendCast({ do: 'identify' })}
             >
                 Identify
@@ -69,7 +69,7 @@
         >
             {#each monitors as monitor (monitor.name)}
                 <button
-                    class="text-left rounded p-2 border-2 max-w-sm {monitor ===
+                    class="text-left rounded-sm p-2 border-2 max-w-sm {monitor ===
                     selected
                         ? 'border-primary bg-bg'
                         : 'border-transparent hover:border-white'}"
@@ -78,7 +78,7 @@
                         sendCast({ do: 'choose', monitor: monitor.name })}
                 >
                     <div
-                        class="aspect-video bg-black rounded overflow-hidden mb-1"
+                        class="aspect-video bg-black rounded-sm overflow-hidden mb-1"
                     >
                         {#if $castThumbnails[monitor.name]}
                             <img

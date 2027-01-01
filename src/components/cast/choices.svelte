@@ -15,9 +15,9 @@
 <div class="flex flex-wrap gap-2" role="group" aria-label={label}>
     {#each options as option}
         <button
-            class="border rounded px-3 py-1 {option.value === value
+            class="border rounded-sm px-3 py-1 {option.value === value
                 ? 'bg-white text-black border-white'
-                : 'border-white border-opacity-50 hover:border-opacity-100'}"
+                : 'border-white/50 hover:border-white'}"
             aria-pressed={option.value === value}
             onclick={() => onPick(option.value)}
         >

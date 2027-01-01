@@ -32,7 +32,7 @@
     }
 </script>
 
-<div class="bg-accent rounded p-4">
+<div class="bg-accent rounded-sm p-4">
     <p>Cast to</p>
     {#if noneHere}
         <p class="text-xs mt-1">
@@ -43,7 +43,7 @@
 
     {#each cast.receivers as receiver (receiver.id)}
         <div
-            class="flex gap-2 items-center justify-between border-t border-white border-opacity-25 mt-2 pt-2"
+            class="flex gap-2 items-center justify-between border-t border-white/25 mt-2 pt-2"
         >
             <div>
                 <p>{receiver.name}</p>
@@ -59,8 +59,8 @@
             </div>
             <button
                 class={receiver.here
-                    ? 'main-btn !w-28'
-                    : 'w-28 rounded-lg border border-white border-opacity-50 hover:border-opacity-100'}
+                    ? 'main-btn w-28!'
+                    : 'w-28 rounded-lg border border-white/50 hover:border-white'}
                 onclick={() => start(receiver)}
             >
                 {receiver.here ? 'Cast' : 'Try anyway'}
@@ -68,7 +68,7 @@
         </div>
     {/each}
 
-    <div class="border-t border-white border-opacity-25 mt-2 pt-2">
+    <div class="border-t border-white/25 mt-2 pt-2">
         {#if typingAddress}
             <form class="flex gap-2 items-center" onsubmit={submitAddress}>
                 <input
@@ -79,7 +79,7 @@
                     bind:value={address}
                     oninput={() => (addressWrong = false)}
                 />
-                <button class="main-btn !w-28 shrink-0" type="submit">
+                <button class="main-btn w-28! shrink-0" type="submit">
                     Cast
                 </button>
             </form>

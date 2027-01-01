@@ -28,6 +28,10 @@ isaac-utils --action unix-popup
 
 This starts the app if it isn't running yet. On Wayland the shortcuts set in the app don't work, so add a shortcut with this command in your desktop's keyboard settings instead. For the AppImage, use its full path in place of `isaac-utils`.
 
+## Updating packages
+
+Only use releases that are at least 7 days old. pnpm enforces this (`minimumReleaseAge` in `pnpm-workspace.yaml`), but Cargo and Go do not, so check the dates of what they pick.
+
 ## Building
 
 This is a rough draft for local building requirements. Also does not include the certificate that `pnpm build` is looking for.
