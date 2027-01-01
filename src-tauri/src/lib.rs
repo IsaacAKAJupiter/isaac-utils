@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod cast;
 mod get_selection;
 mod ws;
 
@@ -24,6 +25,9 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Result;
 
 const TRAY_ID: &str = "main";
+
+/// Starts the app without showing its window.
+const HIDDEN_ARG: &str = "--hidden";
 
 async fn scan_port(target: Ipv4Addr, port: u16, timeout: u64) -> (Ipv4Addr, bool) {
     let timeout = tokio::time::Duration::from_secs(timeout);
@@ -318,9 +322,10 @@ fn show_main_window(app: &AppHandle) {
 pub fn run() {
     let mut context = tauri::generate_context!();
 
-    // If started for an action, don't get in the way of it with the main window.
-    let action = actions::from_args(&std::env::args().collect::<Vec<_>>());
-    if action.is_some() {
+    // If started for an action or along with the computer, don't get in the way with the main window.
+    let args: Vec<_> = std::env::args().collect();
+    let action = actions::from_args(&args);
+    if action.is_some() || args.iter().any(|arg| arg == HIDDEN_ARG) {
         for window in &mut context.config_mut().app.windows {
             window.visible = false;
         }
@@ -330,6 +335,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![HIDDEN_ARG]),
+        ))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_fs::init())
@@ -344,8 +353,13 @@ pub fn run() {
         }))
         .manage(actions::Pending::default())
         .manage(UnixPopup::default())
+        .manage(cast::Cast::default())
         .invoke_handler(tauri::generate_handler![
             actions::c_take_actions,
+            cast::c_cast_start,
+            cast::c_cast_send,
+            cast::c_cast_quit,
+            cast::c_cast_should_resume,
             c_set_tray_actions,
             c_take_unix_popup,
             c_unix_to_readable,

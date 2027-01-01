@@ -6,6 +6,7 @@
     "scripts": {
         "dev": "vite dev",
         "vite:build": "vite build",
+        "build:cast": "node scripts/build-cast.js",
         "build": "cross-env TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/isaac-utils.key tauri build",
         "build:nostrip": "cross-env TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/isaac-utils.key NO_STRIP=true tauri build",
         "build:verbose": "cross-env TAURI_SIGNING_PRIVATE_KEY=$HOME/.tauri/isaac-utils.key tauri build --verbose",
@@ -23,6 +24,7 @@
     "dependencies": {
         "@bwip-js/browser": "^4.9.2",
         "@tauri-apps/api": "2.10.1",
+        "@tauri-apps/plugin-autostart": "2.5.1",
         "@tauri-apps/plugin-clipboard-manager": "2.3.2",
         "@tauri-apps/plugin-dialog": "2.7.0",
         "@tauri-apps/plugin-fs": "2.5.0",

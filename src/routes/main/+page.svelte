@@ -13,20 +13,23 @@
     import SettingsBase from '../../components/settings/base.svelte';
     import Sidenav from '../../components/sidenav.svelte';
     import { addAlert } from '../../stores/alert';
+    import { initCast } from '../../stores/cast';
     import { configShortcutLastChange, configStore } from '../../stores/config';
-    import { isMinimized } from '../../stores/main-window';
-    import { actions, tools } from '../../tools';
+    import { currentPage, isMinimized } from '../../stores/main-window';
+    import { actions, tools, trayActions } from '../../tools';
     import { getConfig } from '../../util/config';
     import { sendNotification } from '../../util/notification';
+    import { isWindows } from '../../util/platform';
     import { checkForAppUpdates } from '../../util/tauri';
     import { handleP2PReceiveMessage } from '../../util/ws';
 
-    let page = $state<string>(tools[0].id);
-    let tool = $derived(tools.find((t) => t.id === page));
+    let tool = $derived(tools.find((t) => t.id === $currentPage));
     let onResizeUnlisten: UnlistenFn;
     let updateCheckUnlisten: UnlistenFn;
     let p2pUnlisten: UnlistenFn;
     let actionUnlisten: UnlistenFn;
+    let castUnlisten: UnlistenFn;
+    let trayActionsUnsubscriber: Unsubscriber;
     let configShortcutChangeUnsubscriber: Unsubscriber;
 
     async function registerShortcuts() {
@@ -110,11 +113,15 @@
         );
 
         // Show the actions in the tray menu, and run the ones asked for from there or the command line.
-        invoke('c_set_tray_actions', {
-            actions: actions.map(({ id, name }) => ({ id, name })),
+        trayActionsUnsubscriber = trayActions.subscribe((shown) => {
+            invoke('c_set_tray_actions', {
+                actions: shown.map(({ id, name }) => ({ id, name })),
+            });
         });
         actionUnlisten = await listen('e_action', runRequestedActions);
         await runRequestedActions();
+
+        if (isWindows) castUnlisten = await initCast();
     });
 
     onDestroy(() => {
@@ -122,6 +129,8 @@
         updateCheckUnlisten?.();
         p2pUnlisten?.();
         actionUnlisten?.();
+        castUnlisten?.();
+        trayActionsUnsubscriber?.();
         configShortcutChangeUnsubscriber?.();
     });
 </script>
@@ -129,10 +138,10 @@
 <Alerts />
 
 <div class="flex">
-    <Sidenav onPageChange={(p) => (page = p)} />
+    <Sidenav onPageChange={(p) => ($currentPage = p)} />
 
     <main class="flex-1">
-        {#if page == 'settings'}
+        {#if $currentPage == 'settings'}
             <SettingsBase />
         {:else if tool}
             <tool.component />

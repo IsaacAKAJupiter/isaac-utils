@@ -1,5 +1,7 @@
 # Builds the installers for a version tag, and puts them in a draft release to check and publish.
-# Needs the updater's signing key in the secrets TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+# Needs these secrets:
+# - TAURI_SIGNING_PRIVATE_KEY: the updater's signing key. TAURI_SIGNING_PRIVATE_KEY_PASSWORD too, if it has a password.
+# - SCREENCAST_DEPLOY_KEY: the private half of a read-only deploy key of isaacs-simple-screencast, which is a private repo.
 name: Release
 
 on:
@@ -27,6 +29,15 @@ jobs:
               with:
                   persist-credentials: false
 
+            - name: Get the source of the casting program
+              if: runner.os == 'Windows'
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  repository: IsaacAKAJupiter/isaacs-simple-screencast
+                  ssh-key: ${{ secrets.SCREENCAST_DEPLOY_KEY }}
+                  path: screencast
+                  persist-credentials: false
+
             - name: Check that the tag matches the app's version
               shell: bash
               run: |
@@ -51,6 +62,16 @@ jobs:
             - run: rustup update stable --no-self-update
 
             - run: pnpm install --frozen-lockfile
+
+            - if: runner.os == 'Windows'
+              uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+              with:
+                  go-version-file: screencast/pc/go.mod
+                  cache: false
+
+            - name: Build the casting program
+              if: runner.os == 'Windows'
+              run: pnpm build:cast screencast
 
             - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
               env:

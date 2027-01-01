@@ -60,6 +60,8 @@ export async function checkForAppUpdates(onUserClick: boolean = false) {
         }
     );
     if (yes) {
+        // The installer can't replace the casting program while it runs.
+        await invoke('c_cast_quit').catch(console.error);
         await update.downloadAndInstall();
         await relaunch();
     }

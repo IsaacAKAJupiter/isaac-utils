@@ -9,6 +9,7 @@ A collection of utilities made by and for Isaac (and maybe others).
 - Highlight unix timestamp and use shortcut to popup small window with human readable version.
 - Generate UUIDs versions 1, 3, 4, 5, 6, 7. With the ability to store a common namespace for 3/5.
 - Send files/text via a P2P transfer, store peers via contacts.
+- Cast a Windows PC's screen or sound to an Android phone or TV running isaacs-simple-screencast.
 - Port scan for available peers on the local network to send files/text to.
 
 ## Actions
@@ -22,6 +23,8 @@ isaac-utils --action unix-popup
 | Action | What it does |
 |---|---|
 | `unix-popup` | Shows the highlighted unix timestamp as a date. |
+| `cast-pause` | Pauses or resumes casting. Windows only. |
+| `cast-stop` | Stops casting. Windows only. |
 
 This starts the app if it isn't running yet. On Wayland the shortcuts set in the app don't work, so add a shortcut with this command in your desktop's keyboard settings instead. For the AppImage, use its full path in place of `isaac-utils`.
 
@@ -31,8 +34,9 @@ This is a rough draft for local building requirements. Also does not include the
 
 ### Windows
 
-- Install rust, node, and pnpm.
+- Install rust, node, pnpm, and go.
 - Run `pnpm i`.
+- Run `pnpm build:cast <folder of isaacs-simple-screencast>`. This builds the program that casts, and is only needed again when that changes.
 - Run `pnpm build`.
 
 ### Linux
