@@ -1,6 +1,6 @@
-# isaacs-simple-screencast
+# Isaac's Simple Screencast
 
-Mirrors an Android phone to a Fire Stick, or any other Android device, over your Wi-Fi. Also casts a Windows PC's screen, or only its sound. No Chromecast, account or cloud server.
+The phone and TV app that [Isaac Utils](../README.md) casts to. It shows a PC's screen, or only plays its sound. It also mirrors an Android phone to a Fire Stick, or any other Android device, over your Wi-Fi. No Chromecast, account or cloud server.
 
 > [!WARNING]
 > This project was heavily created with AI. It is a personal tool, shared as is.
@@ -9,7 +9,7 @@ The phone finds the TV by itself, and pairs with it once using a PIN shown on th
 
 ## Install
 
-Both devices use the same `isaacs-simple-screencast.apk`.
+Both devices use the same `isaacs-simple-screencast.apk`, which is with the [releases](https://github.com/IsaacAKAJupiter/isaac-utils/releases) of Isaac Utils.
 
 **Fire Stick**
 
@@ -64,48 +64,34 @@ The line at the top of the TV shows how the cast is doing:
 | freezes | not climbing |
 | sound | a level in dB while something plays |
 
-## Cast a Windows PC
+## Cast a PC
 
 1. Open the app on the receiving device. On a phone, tap **Receive on this device**.
-2. On the PC, start `isaacs-simple-screencast.exe`. There is nothing to install, but keep it in a folder where it can stay.
-3. Pick **Screen and sound** or **Only sound**, then click the device. The first time, type the PIN it shows.
+2. On the PC, open **Cast** in Isaac Utils. It only works on Windows so far.
+3. Pick **Screen and sound** or **Only sound**, then click **Cast** next to the device. The first time, type the PIN it shows.
 
-You can pause, stop, and change the monitor, resolution and frame rate in the window during a cast. Closing the window doesn't stop anything: the app stays near the clock. Click the icon there to open the window again, or right-click it to pause, stop or quit.
+You can pause, stop, and change the monitor, resolution and frame rate there during a cast. Closing the window doesn't stop anything: Isaac Utils stays near the clock.
 
-The first start adds the app to the Start menu, so you can find it by searching. **Start with Windows** and **Show in the Start menu** are at the bottom of the window. Turn both off before you delete the app.
-
-**Only sound** is for a PC without speakers. The phone keeps playing while it's locked or you use other apps. If the PC sleeps or the Wi-Fi drops, the phone waits up to an hour for the sound to come back. After that, open the app on it again. It also carries on after the PC app restarts. A screen cast never starts by itself.
+**Only sound** is for a PC without speakers. The phone keeps playing while it's locked or you use other apps. If the PC sleeps or the Wi-Fi drops, the phone waits up to an hour for the sound to come back. After that, open the app on it again. It also carries on after Isaac Utils restarts. A screen cast never starts by itself.
 
 With sound on, the picture is a little later, to match the sound. Turn off **Send sound** for the least delay. Protected video, such as Netflix in some browsers, shows up black. A monitor turned sideways can't be cast yet.
 
 ## Build
 
-Needs the Android SDK and JDK 17 or newer.
+Needs the Android SDK and JDK 17 or newer. Run everything from this folder.
 
 ```powershell
 .\gradlew :core:test :app:assembleDebug
 ```
 
-- `core`: connection protocol, with no Android code, so other platforms can use it
+- `core`: connection protocol, with no Android code. `src-tauri/cast` of Isaac Utils speaks the same protocol
 - `app`: the Android sender and receiver
-- `pc`: the Windows app, in Go. It speaks the same protocol as `core`
 
 The app is built to `app/build/outputs/apk/debug/app-debug.apk`.
 
-The Windows app needs [Go](https://go.dev/dl/). From `pc`:
-
-```powershell
-go test .
-```
-
-```powershell
-go build -ldflags "-H=windowsgui -s -w" -o ../isaacs-simple-screencast.exe .
-```
-
 ### Release
 
-1. Raise `versionCode` and `versionName` in `app/build.gradle.kts`.
-2. Run:
+Raise `versionCode` and `versionName` in `app/build.gradle.kts` when the app has changed. Every release of Isaac Utils builds it and adds it to the installers. To build it yourself:
 
 ```powershell
 .\gradlew :core:test :app:assembleRelease
@@ -113,7 +99,7 @@ go build -ldflags "-H=windowsgui -s -w" -o ../isaacs-simple-screencast.exe .
 
 The app is built to `app/build/outputs/apk/release/app-release.apk`.
 
-Releases are signed with `keystore.jks`, using the passwords in `key.properties`. Neither is in git, so back both up: Android only installs an update signed with the same key. Without them, you'd have to uninstall the app and pair again.
+Releases are signed with `keystore.jks`, using the passwords in `key.properties`. Neither is in git, and GitHub only has them as secrets, which can't be read back. So back both up: Android only installs an update signed with the same key. Without them, you'd have to uninstall the app and pair again.
 
 ## License
 

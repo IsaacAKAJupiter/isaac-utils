@@ -9,7 +9,7 @@ A collection of utilities made by and for Isaac (and maybe others).
 - Highlight unix timestamp and use shortcut to popup small window with human readable version.
 - Generate UUIDs versions 1, 3, 4, 5, 6, 7. With the ability to store a common namespace for 3/5.
 - Send files/text via a P2P transfer, store peers via contacts.
-- Cast a Windows PC's screen or sound to an Android phone or TV running isaacs-simple-screencast.
+- Cast a Windows PC's screen or sound to an Android phone or TV, using the [companion app](companion/README.md).
 - Port scan for available peers on the local network to send files/text to.
 
 ## Actions
@@ -30,7 +30,7 @@ This starts the app if it isn't running yet. On Wayland the shortcuts set in the
 
 ## Updating packages
 
-Only use releases that are at least 7 days old. pnpm enforces this (`minimumReleaseAge` in `pnpm-workspace.yaml`), but Cargo does not, so check the dates of what it picks.
+Only use releases that are at least 7 days old. pnpm enforces this (`minimumReleaseAge` in `pnpm-workspace.yaml`), but Cargo and Gradle do not, so check the dates of what they use.
 
 ## Testing
 

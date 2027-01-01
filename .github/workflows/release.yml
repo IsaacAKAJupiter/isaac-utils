@@ -1,6 +1,8 @@
-# Builds the installers for a version tag, and puts them in a draft release to check and publish.
+# Builds the installers and the Android app for a version tag, and puts them in a draft release to check and publish.
 # Needs these secrets:
 # - TAURI_SIGNING_PRIVATE_KEY: the updater's signing key. TAURI_SIGNING_PRIVATE_KEY_PASSWORD too, if it has a password.
+# - ANDROID_KEYSTORE: the Android app's keystore.jks, in Base64.
+# - ANDROID_KEY_PROPERTIES: the text of its key.properties.
 name: Release
 
 on:
@@ -65,3 +67,40 @@ jobs:
                   releaseDraft: true
                   generateReleaseNotes: true
                   args: --bundles ${{ matrix.bundles }}
+
+    android:
+        # After the others, which make the release.
+        needs: build
+        runs-on: ubuntu-24.04
+        defaults:
+            run:
+                working-directory: companion
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            # Without the right key, phones and TVs refuse it as an update.
+            - name: Get the signing key
+              env:
+                  KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+                  KEY_PROPERTIES: ${{ secrets.ANDROID_KEY_PROPERTIES }}
+              run: |
+                  if [ -z "$KEYSTORE" ] || [ -z "$KEY_PROPERTIES" ]; then
+                      echo "::error::The secrets ANDROID_KEYSTORE and ANDROID_KEY_PROPERTIES are missing."
+                      exit 1
+                  fi
+                  base64 --decode --ignore-garbage <<< "$KEYSTORE" > keystore.jks
+                  printf '%s\n' "$KEY_PROPERTIES" > key.properties
+
+            - name: Test and build
+              run: |
+                  export JAVA_HOME="$JAVA_HOME_21_X64"
+                  ./gradlew :core:test :app:assembleRelease
+
+            - name: Add it to the release
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  cp app/build/outputs/apk/release/app-release.apk isaacs-simple-screencast.apk
+                  gh release upload "$GITHUB_REF_NAME" isaacs-simple-screencast.apk --repo "$GITHUB_REPOSITORY"
