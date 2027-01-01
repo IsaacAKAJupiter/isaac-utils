@@ -4,7 +4,7 @@ Isaac Utils casts your screen with parts that Linux distros keep in separate pac
 
 Casting needs a desktop that lets apps share the screen, which GNOME, KDE Plasma and most others do. It opens its own window to pick one.
 
-## "No video encoder works"
+## "No video encoder works", or there is no sound
 
 Install these:
 
@@ -28,7 +28,7 @@ Casting the screen needs at least Debian 12 or Ubuntu 24.04.
 sudo pacman -S gst-plugin-pipewire gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-plugin-va
 ```
 
-The AppImage can't use the system's video packages, so use the deb or rpm to cast your screen.
+The AppImage can't use the system's video packages, so use the deb or rpm to cast.
 
 ## "Casting is using your processor, not your graphics card"
 

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::signaling::Result;
+use crate::signaling::{Error, Result};
 use crate::system::Speakers;
 
 pub const RATE: usize = 48_000;
@@ -10,10 +10,12 @@ pub const RATE: usize = 48_000;
 pub const FRAME: usize = RATE / 50;
 const BITRATE: i32 = 160_000;
 
-/// Calls `on_sound` with every 20 ms while `go_on` says so.
-pub fn capture(mut on_sound: impl FnMut(&[u8]), go_on: impl Fn() -> bool) -> std::result::Result<(), opus::Error> {
-    let mut encoder = opus::Encoder::new(RATE as u32, opus::Channels::Stereo, opus::Application::Audio)?;
-    encoder.set_bitrate(opus::Bitrate::Bits(BITRATE))?;
+/// Calls `on_sound` with every 20 ms while `go_on` says so. Returns early if this PC can't do it at all.
+pub fn capture(mut on_sound: impl FnMut(&[u8]), go_on: impl Fn() -> bool) -> Result<()> {
+    let broken = |e: opus::Error| Error::Broken(format!("no sound: {e}"));
+    let mut encoder =
+        opus::Encoder::new(RATE as u32, opus::Channels::Stereo, opus::Application::Audio).map_err(broken)?;
+    encoder.set_bitrate(opus::Bitrate::Bits(BITRATE)).map_err(broken)?;
     let mut packet = [0; 1500];
     while go_on() {
         // Starts over when the speakers change or are unplugged.
@@ -24,9 +26,13 @@ pub fn capture(mut on_sound: impl FnMut(&[u8]), go_on: impl Fn() -> bool) -> std
             },
             &go_on,
         );
-        if let Err(e) = result {
-            eprintln!("cast: sound: {e}");
-            std::thread::sleep(Duration::from_millis(500));
+        match result {
+            Ok(()) => {}
+            Err(e @ Error::Rejected(_)) => return Err(e),
+            Err(e) => {
+                eprintln!("cast: sound: {e}");
+                std::thread::sleep(Duration::from_millis(500));
+            }
         }
     }
     Ok(())

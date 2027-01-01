@@ -42,7 +42,6 @@
             This computer can't cast its screen yet, because no video encoder
             works. <LearnMore />
         </p>
-        <p class="text-xs mt-1">Only sound still works.</p>
     {:else}
         {#if noneHere}
             <p class="text-xs mt-1">

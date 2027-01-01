@@ -29,11 +29,9 @@ impl Share {
             let session = portal.create_session(Default::default()).await?;
             Ok::<_, ashpd::Error>((portal, session))
         };
-        let opened = wait_while(opening, &go_on).transpose().map_err(|e| {
-            Error::Rejected(format!(
-                "This desktop doesn't let apps see the screen. Casting only sound still works. ({e})"
-            ))
-        })?;
+        let opened = wait_while(opening, &go_on)
+            .transpose()
+            .map_err(|e| Error::Rejected(format!("This desktop doesn't let apps see the screen. ({e})")))?;
         let Some((portal, session)) = opened else { return Ok(None) };
         let asking = async {
             let mut wanted = SelectSourcesOptions::default().set_sources(SourceType::MONITOR);

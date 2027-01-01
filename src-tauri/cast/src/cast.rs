@@ -185,7 +185,10 @@ fn send_sound(cast: &Cast, peer: &Peer, picture: bool) {
             peer.send_sound(opus, Instant::now(), timestamp);
         }
     };
-    if let Err(e) = sound::capture(send, || cast.goes_on()) {
-        cast.lost(&format!("no sound: {e}"));
+    match sound::capture(send, || cast.goes_on()) {
+        // The picture is still worth it.
+        Err(Error::Rejected(text)) if picture => eprintln!("cast: sound: {text}"),
+        Err(e) => cast.end(End::Failed(e)),
+        Ok(()) => {}
     }
 }

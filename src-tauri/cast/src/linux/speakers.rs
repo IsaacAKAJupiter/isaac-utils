@@ -16,6 +16,11 @@ impl Speakers {
     /// PipeWire has this too, and moves it along when the user picks other speakers.
     pub fn open() -> Result<Speakers> {
         gst::init()?;
+        if gst::ElementFactory::find("pulsesrc").is_none() {
+            let text = "This computer can't cast its sound yet, because a package is missing. The help page on GitHub, \
+                        docs/casting-on-linux.md, lists them.";
+            return Err(Error::Rejected(text.into()));
+        }
         let pipeline = gst::parse::launch(&format!(
             "pulsesrc device=@DEFAULT_MONITOR@ client-name=\"Isaac Utils\" buffer-time=200000 latency-time=10000 \
              ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,rate={RATE},channels=2,layout=interleaved \
