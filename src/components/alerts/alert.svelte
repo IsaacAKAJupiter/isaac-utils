@@ -24,7 +24,7 @@
 <article
     transition:slide
     role="alert"
-    class="w-80 py-2 px-4 rounded flex space-x-4 items-center mx-auto mb-2 {typeClasses[
+    class="w-80 py-2 px-4 rounded-sm flex space-x-4 items-center mx-auto mb-2 {typeClasses[
         type
     ]}"
 >

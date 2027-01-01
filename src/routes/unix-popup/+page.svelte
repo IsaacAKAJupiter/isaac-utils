@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { invoke } from '@tauri-apps/api/core';
     import { listen, type UnlistenFn } from '@tauri-apps/api/event';
     import {
         cursorPosition,
@@ -44,30 +45,37 @@
         await window.hide();
     }
 
-    onMount(async () => {
-        unlisten = await listen<{
+    async function showRequested() {
+        const request = await invoke<{
             number: number;
             config: Config;
-        }>('e_unix_popup', ({ payload }) => {
-            // Set the display values.
-            const { formatted, fetchedIn } = getFormattedDate(
-                payload.number,
-                payload.config
-            );
-            currentDisplay = { unix: payload.number, formatted, fetchedIn };
+        } | null>('c_take_unix_popup');
+        if (!request) return;
 
-            // Update window properties.
-            updateWindowProperties();
-        });
+        // Set the display values.
+        const { formatted, fetchedIn } = getFormattedDate(
+            request.number,
+            request.config
+        );
+        currentDisplay = { unix: request.number, formatted, fetchedIn };
 
+        // Update window properties.
+        updateWindowProperties();
+    }
+
+    onMount(async () => {
         const innerDiv = displayDiv?.children[0] as HTMLDivElement | undefined;
         if (innerDiv) {
             innerDiv.style.width = `${screen.width}px`;
         }
+
+        // It may have been asked for while this window was still loading.
+        unlisten = await listen('e_unix_popup', showRequested);
+        await showRequested();
     });
 
     onDestroy(() => {
-        unlisten();
+        unlisten?.();
     });
 </script>
 

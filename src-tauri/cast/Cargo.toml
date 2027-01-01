@@ -1,0 +1,61 @@
+[package]
+name = "cast"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Casts a PC's screen and sound to a phone or TV, from Windows and Linux."
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+# Talking to receivers. str0m needs the same crypto crates, so they cost nothing extra.
+aes-gcm = "0.11"
+hex = "0.4"
+hmac = "0.13"
+p256 = { version = "0.14", features = ["ecdh", "pkcs8", "getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+# WebRTC. Brings aws-lc along too, whatever its features, which needs a C compiler.
+if-addrs = "0.15"
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
+# Finding receivers.
+simple-dns = "0.13"
+socket2 = "0.6"
+# Sound. Builds libopus from its C code, so it needs CMake and a C compiler.
+opus = "0.4"
+# Settings and pictures of the monitors.
+base64 = "0.23"
+
+[target.'cfg(windows)'.dependencies]
+png = "0.18"
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_MediaFoundation",
+    "Win32_Media_Multimedia",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Asks the desktop for a screen.
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"] }
+# Captures and encodes it, and captures the sound. The plugins it needs are in docs/casting-on-linux.md.
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-base = "0.25"
+gstreamer-video = "0.25"
+libc = "0.2"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_UI_HiDpi"] }

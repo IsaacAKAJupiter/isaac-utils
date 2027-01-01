@@ -193,7 +193,7 @@
                     <p>Contact Name:</p>
                 </div>
                 <input
-                    class="input !w-auto flex-1"
+                    class="input w-auto! flex-1"
                     type="text"
                     bind:value={editingContact.name}
                 />
@@ -201,7 +201,7 @@
             <div class="flex space-x-2 items-center mb-8 max-w-96">
                 <p class="w-28">Custom IP:</p>
                 <input
-                    class="input !w-auto flex-1"
+                    class="input w-auto! flex-1"
                     type="text"
                     bind:value={editingContact.ip}
                 />
@@ -248,7 +248,7 @@
                 <p>Contact Name:</p>
             </div>
             <input
-                class="input !w-auto flex-1"
+                class="input w-auto! flex-1"
                 type="text"
                 bind:value={newContact.name}
             />
@@ -256,7 +256,7 @@
         <div class="flex space-x-2 items-center mb-8 max-w-96">
             <p class="w-28">Custom IP:</p>
             <input
-                class="input !w-auto flex-1"
+                class="input w-auto! flex-1"
                 type="text"
                 bind:value={newContact.ip}
             />

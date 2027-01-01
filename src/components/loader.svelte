@@ -16,11 +16,11 @@
         <span class="bg-white w-[1em] h-[1em] rounded-[50%] {circleClasses}">
         </span>
         <span
-            class="bg-white w-[1em] h-[1em] rounded-[50%] ![animation-delay:_0.33s] {circleClasses}"
+            class="bg-white w-[1em] h-[1em] rounded-[50%] [animation-delay:_0.33s]! {circleClasses}"
         >
         </span>
         <span
-            class="bg-white w-[1em] h-[1em] rounded-[50%] ![animation-delay:_0.66s] {circleClasses}"
+            class="bg-white w-[1em] h-[1em] rounded-[50%] [animation-delay:_0.66s]! {circleClasses}"
         >
         </span>
     </div>

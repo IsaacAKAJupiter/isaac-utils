@@ -48,6 +48,10 @@ export interface Config {
     barcode: {
         lastSettings?: ConfigBarcodeLastSettings;
     };
+    cast: {
+        /** The user doesn't want to hear that the processor makes the video. */
+        hideProcessorNote: boolean;
+    };
 }
 
 export function validateAndUpdateConfig(config: Config): Config {
@@ -73,6 +77,7 @@ export function defaultConfig(): Config {
             scanSize: 100,
         },
         barcode: {},
+        cast: { hideProcessorNote: false },
     };
 }
 

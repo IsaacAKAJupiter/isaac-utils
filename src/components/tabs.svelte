@@ -28,8 +28,8 @@
                 item.value
                     ? 'text-black bg-white border-white'
                     : ''} {orientation == 'horizontal'
-                    ? 'rounded-t py-2 px-4'
-                    : 'rounded-l py-4 px-2'} {item.buttonClasses}"
+                    ? 'rounded-t-sm py-2 px-4'
+                    : 'rounded-l-sm py-4 px-2'} {item.buttonClasses}"
                 onclick={() => (activeTabValue = item.value)}
             >
                 {#if orientation == 'horizontal'}

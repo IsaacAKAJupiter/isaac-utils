@@ -1,25 +1,64 @@
 @import url('https://fonts.googleapis.com/css2?family=Roboto:ital,wght@0,100;0,300;0,400;0,500;0,700;0,900;1,100;1,300;1,400;1,500;1,700;1,900&display=swap');
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import 'tailwindcss';
+@source not '../companion';
 
-@layer utilities {
-    .box-shadow-primary {
-        box-shadow: 0 0 0 1px var(--primary-colour);
+@theme inline {
+    --color-bg: var(--bg-colour);
+    --color-accent: var(--accent-colour);
+    --color-primary: var(--primary-colour);
+}
+
+/* The colours of Tailwind 3, as version 4 changed them a little. */
+@theme {
+    --color-gray-200: #e5e7eb;
+    --color-gray-300: #d1d5db;
+    --color-gray-400: #9ca3af;
+    --color-slate-300: #cbd5e1;
+    --color-red-400: #f87171;
+    --color-red-600: #dc2626;
+    --color-orange-600: #ea580c;
+    --color-green-600: #16a34a;
+    --color-blue-400: #60a5fa;
+}
+
+@layer base {
+    /* Version 4 uses the text's colour. */
+    *,
+    ::before,
+    ::after {
+        border-color: var(--color-gray-200);
     }
 
-    .box-shadow-bg {
-        box-shadow: 0 0 0 1px var(--background-colour);
+    ::placeholder {
+        color: #9ca3af;
     }
 
-    .box-shadow-accent {
-        box-shadow: 0 0 0 1px var(--accent-colour);
+    /* Version 4 resets the margin that centres it. */
+    dialog {
+        margin: auto;
     }
 
-    .box-shadow-red-600 {
-        box-shadow: 0 0 0 1px rgba(220, 38, 38, 1);
+    button:not(:disabled),
+    [role='button']:not(:disabled) {
+        cursor: pointer;
     }
+}
+
+@utility box-shadow-primary {
+    box-shadow: 0 0 0 1px var(--primary-colour);
+}
+
+@utility box-shadow-bg {
+    box-shadow: 0 0 0 1px var(--background-colour);
+}
+
+@utility box-shadow-accent {
+    box-shadow: 0 0 0 1px var(--accent-colour);
+}
+
+@utility box-shadow-red-600 {
+    box-shadow: 0 0 0 1px rgba(220, 38, 38, 1);
 }
 
 html {
@@ -48,7 +87,7 @@ body {
 }
 
 .input {
-    @apply appearance-none px-1 py-[0.1rem] bg-white text-black text-sm sm:text-base w-full border rounded border-gray-400 focus:border-primary focus:outline-none disabled:bg-gray-200 disabled:text-[#8f8f8f] disabled:cursor-not-allowed disabled:select-none;
+    @apply appearance-none px-1 py-[0.1rem] bg-white text-black text-sm sm:text-base w-full border rounded-sm border-gray-400 focus:border-primary focus:outline-hidden disabled:bg-gray-200 disabled:text-[#8f8f8f] disabled:cursor-not-allowed disabled:select-none;
 }
 
 .input.tidal-input-disabled {
@@ -82,7 +121,7 @@ select.input,
 }
 
 .checkbox {
-    @apply appearance-none cursor-pointer p-0 inline-block align-middle bg-origin-border select-none shrink-0 h-5 w-5 rounded bg-white border-gray-300 checked:text-primary shadow-sm focus:border-primary focus:outline-none border disabled:select-none disabled:cursor-not-allowed disabled:bg-gray-200 disabled:checked:text-gray-400;
+    @apply appearance-none cursor-pointer p-0 inline-block align-middle bg-origin-border select-none shrink-0 h-5 w-5 rounded-sm bg-white border-gray-300 checked:text-primary shadow-xs focus:border-primary focus:outline-hidden border disabled:select-none disabled:cursor-not-allowed disabled:bg-gray-200 disabled:checked:text-gray-400;
 
     &:checked {
         background-image: url("data:image/svg+xml,%3csvg viewBox='0 0 16 16' fill='white' xmlns='http://www.w3.org/2000/svg'%3e%3cpath d='M12.207 4.793a1 1 0 010 1.414l-5 5a1 1 0 01-1.414 0l-2-2a1 1 0 011.414-1.414L6.5 9.086l4.293-4.293a1 1 0 011.414 0z'/%3e%3c/svg%3e");
@@ -127,7 +166,7 @@ select.input,
         }
 
         &:focus + span {
-            @apply before:outline-none border-[#f4f4f4];
+            @apply before:outline-hidden border-[#f4f4f4];
         }
 
         &:disabled + span {
@@ -148,21 +187,20 @@ select.input,
     }
 }
 
-%core-button {
+.main-btn,
+.red-btn,
+.green-btn {
     @apply w-40 text-white text-lg rounded-lg block  hover:bg-white hover:text-primary hover:box-shadow-primary disabled:bg-gray-200 disabled:text-[#8f8f8f] disabled:cursor-not-allowed disabled:select-none disabled:shadow-none;
 }
 
 .main-btn {
-    @extend %core-button;
     @apply bg-primary hover:text-primary hover:box-shadow-primary;
 }
 
 .red-btn {
-    @extend %core-button;
     @apply bg-red-600 hover:text-red-600 hover:box-shadow-red-600;
 }
 
 .green-btn {
-    @extend %core-button;
     @apply bg-green-600 hover:text-green-600 hover:[box-shadow:_0_0_0_1px_#16a34a];
 }

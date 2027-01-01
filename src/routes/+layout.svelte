@@ -4,7 +4,7 @@
 </script>
 
 <script module>
-    import '../app.scss';
+    import '../app.css';
 </script>
 
 {@render children?.()}
