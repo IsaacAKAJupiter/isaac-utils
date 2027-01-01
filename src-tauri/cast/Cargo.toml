@@ -3,9 +3,9 @@ name = "cast"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Casts a PC's screen and sound to a phone or TV. Only for Windows so far."
+description = "Casts a PC's screen and sound to a phone or TV, from Windows and Linux."
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 # Talking to receivers. str0m needs the same crypto crates, so they cost nothing extra.
 aes-gcm = "0.11"
 hex = "0.4"
@@ -24,6 +24,8 @@ socket2 = "0.6"
 opus = "0.4"
 # Settings and pictures of the monitors.
 base64 = "0.23"
+
+[target.'cfg(windows)'.dependencies]
 png = "0.18"
 windows = { version = "0.62", features = [
     "Win32_Graphics_Direct3D",
@@ -44,6 +46,16 @@ windows = { version = "0.62", features = [
     "Win32_System_Variant",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Asks the desktop for a screen.
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"] }
+# Captures and encodes it, and captures the sound. The plugins it needs are in docs/casting-on-linux.md.
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-base = "0.25"
+gstreamer-video = "0.25"
+libc = "0.2"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62", features = ["Win32_UI_HiDpi"] }

@@ -100,13 +100,13 @@ impl Encoder {
 }
 
 impl Controls {
-    pub fn set_bitrate(&self, bitrate: u32) -> Result<()> {
-        set(&self.0.0.codec, &CODECAPI_AVEncCommonMeanBitRate, bitrate)
+    pub fn set_bitrate(&self, bitrate: u32) -> signaling::Result<()> {
+        Ok(set(&self.0.0.codec, &CODECAPI_AVEncCommonMeanBitRate, bitrate)?)
     }
 
     /// Makes the next picture one that can be shown without any before it.
-    pub fn force_keyframe(&self) -> Result<()> {
-        set(&self.0.0.codec, &CODECAPI_AVEncVideoForceKeyFrame, 1u32)
+    pub fn force_keyframe(&self) -> signaling::Result<()> {
+        Ok(set(&self.0.0.codec, &CODECAPI_AVEncVideoForceKeyFrame, 1u32)?)
     }
 }
 

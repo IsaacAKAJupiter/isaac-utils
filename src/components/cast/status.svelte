@@ -21,6 +21,9 @@
             case 'waiting':
                 return `Waiting for ${cast.on}…`;
             case 'casting':
+                if (cast.desktop?.picking) {
+                    return `Pick a screen to cast to ${cast.on}`;
+                }
                 if (cast.paused) return `Paused on ${cast.on}`;
                 return `Casting ${cast.castingPicture ? 'screen' : 'sound'} to ${cast.on}`;
             default:
@@ -32,11 +35,14 @@
         if (cast.phase === 'waiting') {
             return 'Open the app there. On a phone, also tap Receive on this device.';
         }
+        if (cast.desktop?.picking) {
+            return 'Your desktop opened a window for it.';
+        }
         if (cast.phase === 'casting' && cast.castingPicture) {
             const reason = cast.reduced
                 ? ", because the receiver couldn't keep up"
                 : '';
-            return `Everything on that monitor is visible there, including notifications. Sending ${cast.sending}${reason}.`;
+            return `Everything on that screen is visible there, including notifications. Sending ${cast.sending}${reason}.`;
         }
         return '';
     });

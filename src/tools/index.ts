@@ -8,7 +8,7 @@ import Unix from '../components/unix/base.svelte';
 import UUID from '../components/uuid/base.svelte';
 import { castState, isCasting, sendCast } from '../stores/cast';
 import type { Tool } from '../types/tool';
-import { isWindows } from '../util/platform';
+import { canCast } from '../util/platform';
 
 const cast: Tool = {
     id: 'cast',
@@ -51,8 +51,7 @@ export const tools: Tool[] = [
     },
     { id: 'uuid', name: 'uuid', component: UUID },
     { id: 'p2p', name: 'p2p', component: P2P },
-    // Only Windows has a program for it so far.
-    ...(isWindows ? [cast] : []),
+    ...(canCast ? [cast] : []),
     { id: 'barcode', name: 'barcode', component: Barcode },
     { id: 'base64', name: 'base64', component: Base64 },
 ];

@@ -1,7 +1,7 @@
 //! Keeps the pairings and choices in a file, which the separate app, Isaac's Simple Screencast, can use too.
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -11,11 +11,10 @@ use p256::elliptic_curve::Generate;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use windows::Win32::Foundation::{HLOCAL, LocalFree};
-use windows::Win32::Security::Cryptography::*;
-use windows::core::Result;
 
 use crate::quality::Quality;
+use crate::signaling::Result;
+use crate::system::{create_private, lock, unlock};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -29,6 +28,9 @@ pub struct Settings {
     /// Leaves the sound out along with a picture.
     pub muted: bool,
     pub monitor: String,
+    /// Stands for the screen that the user picked in the dialog of a Linux desktop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen: Option<String>,
     pub quality: Quality,
     /// Only matters to the separate app.
     #[serde(flatten)]
@@ -40,7 +42,7 @@ pub struct Settings {
 pub struct Receiver {
     pub name: String,
     pub address: String,
-    /// Only this Windows user can unlock it.
+    /// Only this user can unlock it on Windows, or read it on Linux.
     key: Option<String>,
 }
 
@@ -53,6 +55,7 @@ impl Default for Settings {
             picture: true,
             muted: false,
             monitor: String::new(),
+            screen: None,
             quality: Quality { long_side: 1920, fps: 60 },
             rest: Map::new(),
         }
@@ -118,42 +121,13 @@ fn write(path: &Path, settings: &Settings) -> io::Result<()> {
     }
     // Replaced in one go, so a crash can't leave half a file.
     let new = path.with_extension("json.new");
-    std::fs::write(&new, serde_json::to_string_pretty(settings)?)?;
+    create_private(&new)?.write_all(serde_json::to_string_pretty(settings)?.as_bytes())?;
     std::fs::rename(new, path)
 }
 
 /// Something for receivers to recognize this PC by.
 fn new_id() -> String {
     hex::encode(&Sha256::digest(EphemeralSecret::generate().public_key().to_sec1_bytes())[..8])
-}
-
-fn lock(data: &[u8]) -> Result<Vec<u8>> {
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    unsafe {
-        CryptProtectData(&blob(data), None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)?;
-        Ok(take(out))
-    }
-}
-
-fn unlock(data: &[u8]) -> Result<Vec<u8>> {
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    unsafe {
-        CryptUnprotectData(&blob(data), None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)?;
-        Ok(take(out))
-    }
-}
-
-/// Windows only reads from it.
-fn blob(data: &[u8]) -> CRYPT_INTEGER_BLOB {
-    CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr().cast_mut() }
-}
-
-unsafe fn take(blob: CRYPT_INTEGER_BLOB) -> Vec<u8> {
-    unsafe {
-        let data = std::slice::from_raw_parts(blob.pbData, blob.cbData as usize).to_vec();
-        LocalFree(Some(HLOCAL(blob.pbData.cast())));
-        data
-    }
 }
 
 #[test]

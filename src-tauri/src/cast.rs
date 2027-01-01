@@ -1,12 +1,12 @@
 //! Lets the frontend control casting, which runs in this app. `cast::Command` and `cast::Event` are what they exchange.
 
-#[cfg(windows)]
-pub use on_windows::*;
-#[cfg(not(windows))]
+#[cfg(any(windows, target_os = "linux"))]
+pub use here::*;
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use elsewhere::*;
 
-#[cfg(windows)]
-mod on_windows {
+#[cfg(any(windows, target_os = "linux"))]
+mod here {
     use cast::{Caster, Command};
     use serde_json::Value;
     use std::{path::PathBuf, sync::Mutex};
@@ -80,12 +80,12 @@ mod on_windows {
     }
 }
 
-/// The Cast page isn't there yet on other systems.
-#[cfg(not(windows))]
+/// The Cast page isn't there on other systems.
+#[cfg(not(any(windows, target_os = "linux")))]
 mod elsewhere {
     use serde_json::Value;
 
-    const PROBLEM: &str = "Casting only works on Windows so far.";
+    const PROBLEM: &str = "Casting only works on Windows and Linux.";
 
     #[derive(Default)]
     pub struct Cast;

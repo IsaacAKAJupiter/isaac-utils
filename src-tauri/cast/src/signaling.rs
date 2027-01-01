@@ -3,7 +3,6 @@
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
-use std::os::windows::io::AsRawSocket;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
@@ -17,10 +16,10 @@ use p256::elliptic_curve::Generate;
 use p256::pkcs8::{DecodePublicKey, EncodePublicKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use windows::Win32::Networking::WinSock::{POLLRDNORM, SOCKET, WSAPOLLFD, WSAPoll};
 
 use crate::quality::Quality;
 use crate::stop::Stop;
+use crate::system::has_news;
 
 const PROTOCOL_VERSION: u32 = 2;
 const DEFAULT_PORT: u16 = 27800;
@@ -97,13 +96,7 @@ impl From<io::Error> for Error {
     }
 }
 
-impl From<windows::core::Error> for Error {
-    fn from(e: windows::core::Error) -> Self {
-        Error::Broken(e.to_string())
-    }
-}
-
-type Result<T> = std::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, Error>;
 
 fn broken<T>(text: &str) -> Result<T> {
     Err(Error::Broken(text.into()))
@@ -352,15 +345,5 @@ impl Lines {
                 return broken("message too large");
             }
         }
-    }
-}
-
-/// Waits a moment until there's something to read, or the other side closed the connection.
-fn has_news(stream: &TcpStream) -> Result<bool> {
-    let fd = SOCKET(stream.as_raw_socket() as usize);
-    let mut wanted = WSAPOLLFD { fd, events: POLLRDNORM, ..Default::default() };
-    match unsafe { WSAPoll(&mut wanted, 1, 100) } {
-        ..0 => Err(io::Error::last_os_error().into()),
-        count => Ok(count > 0),
     }
 }

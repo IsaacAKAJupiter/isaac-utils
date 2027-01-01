@@ -5,48 +5,17 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::HANDLE;
-use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
-use windows::Win32::System::Threading::{AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW};
-use windows::core::{HSTRING, Result};
-
 use crate::cast::{Cast, End, Watcher};
-use crate::encoder::{Controls, Encoder};
 use crate::live::Choices;
 use crate::peer::Peer;
 use crate::quality::{Quality, SmoothnessWatch};
-use crate::screen::Screen;
-use crate::signaling::Error;
-
-/// A still screen is sent again now and then, so it sharpens.
-const FIRST_REPEAT: Duration = Duration::from_millis(25);
-const LATER_REPEAT: Duration = Duration::from_millis(250);
+use crate::signaling::{Error, Result};
+use crate::system::{Controls, Screens, stream};
 
 const MIN_BITRATE: u32 = 1_000_000;
 
-/// While this lives, its thread gets its turn before others and sleeps exactly.
-pub struct UrgentThread(HANDLE);
-
-impl UrgentThread {
-    pub fn new(task: &str) -> Self {
-        unsafe {
-            timeBeginPeriod(1);
-            UrgentThread(AvSetMmThreadCharacteristicsW(&HSTRING::from(task), &mut 0).unwrap_or_default())
-        }
-    }
-}
-
-impl Drop for UrgentThread {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = AvRevertMmThreadCharacteristics(self.0);
-            timeEndPeriod(1);
-        }
-    }
-}
-
 /// Sends until the cast ends, starting over whenever the choices or the screen change.
-pub fn send(cast: &Arc<Cast>, peer: &Arc<Peer>, watcher: &impl Watcher) {
+pub fn send(cast: &Arc<Cast>, peer: &Arc<Peer>, screens: &Screens, watcher: &impl Watcher) {
     let begin = Instant::now();
     while cast.goes_on() {
         let now = cast.live.get();
@@ -58,7 +27,7 @@ pub fn send(cast: &Arc<Cast>, peer: &Arc<Peer>, watcher: &impl Watcher) {
         let limit = watcher.limit(wanted);
         let quality = limit.unwrap_or(wanted);
         watcher.sending(quality, limit.is_some());
-        match send_until_change(cast, peer, &now, quality, begin) {
+        match send_until_change(cast, peer, screens, &now, quality, begin) {
             Ok(true) => {
                 eprintln!("cast: the receiver can't keep up with {quality}");
                 watcher.struggles(wanted, quality);
@@ -78,22 +47,23 @@ pub fn send(cast: &Arc<Cast>, peer: &Arc<Peer>, watcher: &impl Watcher) {
 fn send_until_change(
     cast: &Arc<Cast>,
     peer: &Arc<Peer>,
+    screens: &Screens,
     choices: &Choices,
     quality: Quality,
     begin: Instant,
-) -> std::result::Result<bool, Error> {
-    let mut screen = Screen::new(&choices.monitor, quality.long_side)?;
+) -> Result<bool> {
     let (its, to) = (cast.clone(), peer.clone());
-    let bitrate = quality.max_bitrate();
-    let encoder = Encoder::new(&screen.device, screen.size, quality.fps, bitrate, move |h264, at| {
+    let on_video = move |h264: &[u8], at: Duration| {
         its.made.fetch_add(1, Relaxed);
         to.send_picture(h264, begin + at, (at.as_micros() * 9 / 100) as u32);
-    })?;
-    eprintln!("cast: sending {}x{} at {} fps with {}", screen.size.0, screen.size.1, quality.fps, encoder.name);
-    *cast.adapting.lock().unwrap() = Some(Adapting::new(encoder.controls(), bitrate));
-
+    };
     let struggling = Cell::new(false);
-    let watch = RefCell::new((SmoothnessWatch::new(), Instant::now(), cast.made.load(Relaxed)));
+    let new_watch = || (SmoothnessWatch::new(), Instant::now(), cast.made.load(Relaxed));
+    let watch = RefCell::new(new_watch());
+    let on_start = |controls| {
+        *cast.adapting.lock().unwrap() = Some(Adapting::new(controls, quality.max_bitrate()));
+        watch.replace(new_watch());
+    };
     let go_on = || {
         let (watch, second, before) = &mut *watch.borrow_mut();
         if second.elapsed() >= Duration::from_secs(1) {
@@ -106,70 +76,9 @@ fn send_until_change(
         let same = !now.paused && now.monitor == choices.monitor && now.quality == choices.quality;
         cast.goes_on() && same && !struggling.get()
     };
-    let result = capture(&mut screen, &encoder, quality.fps, begin, go_on);
+    let result = stream(screens, &choices.monitor, quality, begin, on_video, on_start, || cast.goes_on(), go_on);
     *cast.adapting.lock().unwrap() = None;
     result.map(|_| struggling.get())
-}
-
-/// Gives the encoder each new picture while `go_on` says so, at most `fps` times a second.
-fn capture(
-    screen: &mut Screen,
-    encoder: &Encoder,
-    fps: u32,
-    begin: Instant,
-    go_on: impl Fn() -> bool,
-) -> std::result::Result<(), Error> {
-    let _urgent = UrgentThread::new("Capture");
-    let step = Duration::from_secs(1) / fps;
-    let now = Instant::now();
-    let (mut due, mut last, mut repeat, mut pending) = (now, now - LATER_REPEAT, FIRST_REPEAT, false);
-    while go_on() {
-        if !pending {
-            let wait = (last + repeat).saturating_duration_since(Instant::now());
-            let changed = wait_for_change(screen, wait.clamp(Duration::from_millis(1), Duration::from_millis(100)))?;
-            if !changed && last.elapsed() < repeat {
-                continue;
-            }
-            pending = changed;
-        }
-        // Screens aren't exactly on time, so a little early is fine.
-        let early = (due - step / 4).saturating_duration_since(Instant::now());
-        if !early.is_zero() {
-            std::thread::sleep(early);
-            pending |= screen.update(Duration::ZERO)?; // Takes the newest.
-        }
-        let since = Instant::now();
-        while !encoder.is_ready() {
-            if since.elapsed() > Duration::from_secs(1) {
-                return Err(Error::Broken("the encoder is stuck".into()));
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        encoder.encode(screen.picture()?, begin.elapsed())?;
-        last = Instant::now();
-        due += step;
-        if last.saturating_duration_since(due) > step {
-            due = last;
-        }
-        repeat = if pending { FIRST_REPEAT } else { LATER_REPEAT };
-        pending = false;
-    }
-    Ok(())
-}
-
-/// Looks every millisecond instead of letting Windows wait. While Windows waits, it keeps the graphics card from the
-/// encoder, whose last picture then only comes out after the wait.
-fn wait_for_change(screen: &mut Screen, wait: Duration) -> Result<bool> {
-    let since = Instant::now();
-    loop {
-        if screen.update(Duration::ZERO)? {
-            return Ok(true);
-        }
-        if since.elapsed() >= wait {
-            return Ok(false);
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
 }
 
 /// Reacts to what the receiver reports about the network.

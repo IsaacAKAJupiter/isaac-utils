@@ -5,26 +5,15 @@ use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use serde::Serialize;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Error, HSTRING, PCWSTR, Result, w};
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Monitor {
-    /// Such as \\.\DISPLAY1.
-    pub name: String,
-    pub number: u32,
-    pub main: bool,
-    pub left: i32,
-    pub top: i32,
-    pub width: i32,
-    pub height: i32,
-}
+use crate::caster::Monitor;
 
 /// The main one comes first.
-pub fn list() -> Vec<Monitor> {
+pub fn monitors() -> Vec<Monitor> {
     unsafe extern "system" fn see(monitor: HMONITOR, _: HDC, _: *mut RECT, seen: LPARAM) -> BOOL {
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
@@ -61,7 +50,7 @@ pub fn thumbnails() -> BTreeMap<String, String> {
             None
         }
     };
-    list().into_iter().filter_map(picture).collect()
+    monitors().into_iter().filter_map(picture).collect()
 }
 
 /// Uses GDI, which works next to a cast. Capturing a second time the way `Screen` does may not.
@@ -147,7 +136,7 @@ pub fn identify(how_long: Duration) {
             let style = WS_POPUP | WS_VISIBLE;
             CreateWindowExW(on_top, CLASS, &number, style, left, top, side, side, None, None, None, None).ok()
         };
-        let windows: Vec<_> = list().into_iter().filter_map(show).collect();
+        let windows: Vec<_> = monitors().into_iter().filter_map(show).collect();
         let since = Instant::now();
         while since.elapsed() < how_long {
             let mut message = MSG::default();
@@ -192,7 +181,7 @@ unsafe extern "system" fn paint_number(window: HWND, message: u32, w: WPARAM, l:
 
 #[test]
 fn takes_pictures_of_every_monitor() {
-    let monitors = list();
+    let monitors = monitors();
     assert!(monitors[0].main && monitors.iter().filter(|m| m.main).count() == 1);
     let images = thumbnails();
     for m in &monitors {

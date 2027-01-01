@@ -5,6 +5,7 @@
         castState,
         startCast,
     } from '../../stores/cast';
+    import EncoderNote from './encoder-note.svelte';
     import Receivers from './receivers.svelte';
     import Source from './source.svelte';
     import Status from './status.svelte';
@@ -20,6 +21,7 @@
     <div class="px-4 pb-4">
         {#if $castState}
             <Status cast={$castState} />
+            <EncoderNote cast={$castState} />
             <Source cast={$castState} />
             <Receivers cast={$castState} />
         {:else if $castProblem}

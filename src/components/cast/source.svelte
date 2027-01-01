@@ -22,10 +22,26 @@
         cast.phase === 'off' ? cast.picture : cast.castingPicture
     );
 
+    // Linux desktops let the user pick in their own dialog.
+    let canPickAnother = $derived(
+        !!cast.desktop &&
+            !cast.desktop.picking &&
+            (cast.phase === 'off' ? cast.desktop.remembers : !!cast.sending)
+    );
+    let desktopText = $derived.by(() => {
+        if (cast.desktop?.picking) {
+            return 'Pick a screen in the window that your desktop opened.';
+        }
+        if (cast.phase === 'off' && !cast.desktop?.remembers) {
+            return 'Your desktop asks which screen to cast when you start.';
+        }
+        return 'Casts the screen you picked.';
+    });
+
     let interval: ReturnType<typeof setInterval>;
 
     function refreshThumbnails() {
-        if (!picture || $isMinimized || document.hidden) return;
+        if (!picture || cast.desktop || $isMinimized || document.hidden) return;
         sendCast({ do: 'thumbnails' }).catch(() => {});
     }
 
@@ -51,7 +67,7 @@
         {:else}
             <p>{picture ? 'Screen' : 'Only sound'}</p>
         {/if}
-        {#if picture}
+        {#if picture && !cast.desktop}
             <button
                 class="border border-white/50 hover:border-white rounded-sm px-3 py-1"
                 onclick={() => sendCast({ do: 'identify' })}
@@ -62,45 +78,59 @@
     </div>
 
     {#if picture}
-        <div
-            class="grid gap-3 my-4 grid-cols-[repeat(auto-fit,minmax(12rem,1fr))]"
-            role="group"
-            aria-label="Monitor"
-        >
-            {#each monitors as monitor (monitor.name)}
-                <button
-                    class="text-left rounded-sm p-2 border-2 max-w-sm {monitor ===
-                    selected
-                        ? 'border-primary bg-bg'
-                        : 'border-transparent hover:border-white'}"
-                    aria-pressed={monitor === selected}
-                    onclick={() =>
-                        sendCast({ do: 'choose', monitor: monitor.name })}
-                >
-                    <div
-                        class="aspect-video bg-black rounded-sm overflow-hidden mb-1"
+        {#if cast.desktop}
+            <div class="flex flex-wrap gap-2 items-center justify-between my-4">
+                <p>{desktopText}</p>
+                {#if canPickAnother}
+                    <button
+                        class="border border-white/50 hover:border-white rounded-sm px-3 py-1"
+                        onclick={() => sendCast({ do: 'pickScreen' })}
                     >
-                        {#if $castThumbnails[monitor.name]}
-                            <img
-                                class="w-full h-full object-contain"
-                                src={$castThumbnails[monitor.name]}
-                                alt="What is on monitor {monitor.number}"
-                            />
-                        {/if}
-                    </div>
-                    <p>
-                        {monitor.number}{positions.get(monitor.name)
-                            ? ` · ${positions.get(monitor.name)}`
-                            : ''}
-                    </p>
-                    <p class="text-xs">
-                        {monitor.width} × {monitor.height}{monitor.main
-                            ? ' · main'
-                            : ''}
-                    </p>
-                </button>
-            {/each}
-        </div>
+                        Pick Another Screen
+                    </button>
+                {/if}
+            </div>
+        {:else}
+            <div
+                class="grid gap-3 my-4 grid-cols-[repeat(auto-fit,minmax(12rem,1fr))]"
+                role="group"
+                aria-label="Monitor"
+            >
+                {#each monitors as monitor (monitor.name)}
+                    <button
+                        class="text-left rounded-sm p-2 border-2 max-w-sm {monitor ===
+                        selected
+                            ? 'border-primary bg-bg'
+                            : 'border-transparent hover:border-white'}"
+                        aria-pressed={monitor === selected}
+                        onclick={() =>
+                            sendCast({ do: 'choose', monitor: monitor.name })}
+                    >
+                        <div
+                            class="aspect-video bg-black rounded-sm overflow-hidden mb-1"
+                        >
+                            {#if $castThumbnails[monitor.name]}
+                                <img
+                                    class="w-full h-full object-contain"
+                                    src={$castThumbnails[monitor.name]}
+                                    alt="What is on monitor {monitor.number}"
+                                />
+                            {/if}
+                        </div>
+                        <p>
+                            {monitor.number}{positions.get(monitor.name)
+                                ? ` · ${positions.get(monitor.name)}`
+                                : ''}
+                        </p>
+                        <p class="text-xs">
+                            {monitor.width} × {monitor.height}{monitor.main
+                                ? ' · main'
+                                : ''}
+                        </p>
+                    </button>
+                {/each}
+            </div>
+        {/if}
 
         <div class="flex flex-wrap gap-x-8 gap-y-4">
             <div>

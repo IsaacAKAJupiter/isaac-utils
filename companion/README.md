@@ -67,14 +67,16 @@ The line at the top of the TV shows how the cast is doing:
 ## Cast a PC
 
 1. Open the app on the receiving device. On a phone, tap **Receive on this device**.
-2. On the PC, open **Cast** in Isaac Utils. It only works on Windows so far.
+2. On the PC, open **Cast** in Isaac Utils. On Linux, this [may need more packages](../docs/casting-on-linux.md).
 3. Pick **Screen and sound** or **Only sound**, then click **Cast** next to the device. The first time, type the PIN it shows.
+
+On Linux, your desktop asks which screen to cast.
 
 You can pause, stop, and change the monitor, resolution and frame rate there during a cast. Closing the window doesn't stop anything: Isaac Utils stays near the clock.
 
 **Only sound** is for a PC without speakers. The phone keeps playing while it's locked or you use other apps. If the PC sleeps or the Wi-Fi drops, the phone waits up to an hour for the sound to come back. After that, open the app on it again. It also carries on after Isaac Utils restarts. A screen cast never starts by itself.
 
-With sound on, the picture is a little later, to match the sound. Turn off **Send sound** for the least delay. Protected video, such as Netflix in some browsers, shows up black. A monitor turned sideways can't be cast yet.
+With sound on, the picture is a little later, to match the sound. Turn off **Send sound** for the least delay. Protected video, such as Netflix in some browsers, shows up black. On Windows, a monitor turned sideways can't be cast yet.
 
 ## Build
 

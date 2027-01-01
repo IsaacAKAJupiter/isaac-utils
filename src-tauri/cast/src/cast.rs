@@ -5,10 +5,6 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::Win32::System::Threading::{
-    GetCurrentProcess, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass,
-};
-
 use crate::live::Live;
 use crate::peer::{Peer, PeerEvent};
 use crate::picture::{self, Adapting};
@@ -16,6 +12,7 @@ use crate::quality::Quality;
 use crate::signaling::{Error, Message, Outgoing, Signaling};
 use crate::sound;
 use crate::stop::Stop;
+use crate::system::{Screens, UrgentProcess};
 
 #[derive(Clone)]
 pub enum End {
@@ -101,7 +98,13 @@ impl Cast {
 }
 
 /// Sends the sound, and the screen if `picture` is set, to a receiver that has let us in, until something ends it.
-pub fn cast(stop: &Stop, signaling: Signaling, picture: bool, live: &Arc<Live>, watcher: &impl Watcher) -> End {
+pub fn cast(
+    stop: &Stop,
+    signaling: Signaling,
+    picture: Option<&Screens>,
+    live: &Arc<Live>,
+    watcher: &impl Watcher,
+) -> End {
     let out = signaling.out.clone();
     let cast = Arc::new(Cast {
         live: live.clone(),
@@ -114,7 +117,7 @@ pub fn cast(stop: &Stop, signaling: Signaling, picture: bool, live: &Arc<Live>, 
     });
     let (to, connected) = sync_channel(1);
     let its = cast.clone();
-    let made = Peer::new(picture, move |event| {
+    let made = Peer::new(picture.is_some(), move |event| {
         if let PeerEvent::Connected = event {
             let _ = to.try_send(());
         }
@@ -141,7 +144,7 @@ fn send(
     peer: &Arc<Peer>,
     out: &Outgoing,
     connected: &Receiver<()>,
-    picture: bool,
+    picture: Option<&Screens>,
     watcher: &impl Watcher,
 ) {
     let asked = Instant::now();
@@ -156,9 +159,9 @@ fn send(
     watcher.connected();
     let _urgent = UrgentProcess::new();
     std::thread::scope(|scope| {
-        scope.spawn(|| send_sound(cast, peer, picture));
-        if picture {
-            scope.spawn(|| picture::send(cast, peer, watcher));
+        scope.spawn(|| send_sound(cast, peer, picture.is_some()));
+        if let Some(screens) = picture {
+            scope.spawn(|| picture::send(cast, peer, screens, watcher));
         }
         // Keeps the receiver up to date on whether the cast is paused.
         let mut told = None;
@@ -184,21 +187,5 @@ fn send_sound(cast: &Cast, peer: &Peer, picture: bool) {
     };
     if let Err(e) = sound::capture(send, || cast.goes_on()) {
         cast.lost(&format!("no sound: {e}"));
-    }
-}
-
-/// While this lives, the app gets its turn on time even when the PC is busy.
-struct UrgentProcess;
-
-impl UrgentProcess {
-    fn new() -> Self {
-        let _ = unsafe { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS) };
-        UrgentProcess
-    }
-}
-
-impl Drop for UrgentProcess {
-    fn drop(&mut self) {
-        let _ = unsafe { SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS) };
     }
 }

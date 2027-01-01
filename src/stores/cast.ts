@@ -45,7 +45,16 @@ export interface CastState {
     monitor: string;
     quality: CastQuality;
     receivers: CastReceiver[];
+    /** Empty if the desktop lets the user pick. */
     monitors: CastMonitor[];
+    desktop: {
+        /** Its dialog is open. */
+        picking: boolean;
+        /** It uses the same screen next time, without asking. */
+        remembers: boolean;
+    } | null;
+    /** What can make the video. Processor means although there is a graphics card. */
+    encoder: 'checking' | 'fine' | 'processor' | 'missing';
 }
 
 type CastEvent =
@@ -54,7 +63,7 @@ type CastEvent =
     | { event: 'open' };
 
 export type CastCommand =
-    | { do: 'state' | 'stop' | 'thumbnails' | 'identify' }
+    | { do: 'state' | 'stop' | 'thumbnails' | 'identify' | 'pickScreen' }
     | {
           do: 'start';
           id: string;

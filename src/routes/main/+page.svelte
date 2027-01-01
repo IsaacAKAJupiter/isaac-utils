@@ -19,7 +19,7 @@
     import { actions, tools, trayActions } from '../../tools';
     import { getConfig } from '../../util/config';
     import { sendNotification } from '../../util/notification';
-    import { isWindows } from '../../util/platform';
+    import { canCast } from '../../util/platform';
     import { checkForAppUpdates } from '../../util/tauri';
     import { handleP2PReceiveMessage } from '../../util/ws';
 
@@ -121,7 +121,7 @@
         actionUnlisten = await listen('e_action', runRequestedActions);
         await runRequestedActions();
 
-        if (isWindows) castUnlisten = await initCast();
+        if (canCast) castUnlisten = await initCast();
     });
 
     onDestroy(() => {

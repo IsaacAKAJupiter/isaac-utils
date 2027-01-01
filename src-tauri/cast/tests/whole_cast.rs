@@ -1,6 +1,6 @@
 //! Casts this PC's real screen and sound to a stand-in for the phone. Needs a monitor, a graphics card that encodes H.264,
-//! and a network, even one without a cable.
-#![cfg(windows)]
+//! and a network, even one without a cable. On Linux the desktop has to share the screen without asking.
+#![cfg(any(windows, target_os = "linux"))]
 
 mod receiver;
 
@@ -81,10 +81,12 @@ fn starts_without_a_receiver() {
     let mut pc = Pc::new("without");
     pc.say(json!({ "do": "state" }));
     let first = pc.wait("the state", |_| true);
-    assert!(is("off")(&first) && first.picture && first.sound && !first.monitors.is_empty());
+    assert!(is("off")(&first) && first.picture && first.sound);
+    assert!(first.monitors.is_empty() != first.desktop.is_none());
     pc.say(json!({ "do": "choose", "fps": 30, "sound": false }));
     pc.say(json!({ "do": "picture", "picture": false }));
     pc.wait("the choices", |s| s.quality.fps == 30 && !s.sound && !s.picture);
+    #[cfg(windows)] // Where the separate app is.
     assert!(Caster::new(&pc.folder.join("other.json"), |_| {}).is_err(), "two at once");
 
     // Nothing listens there, so it keeps trying until told to stop.

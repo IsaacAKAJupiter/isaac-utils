@@ -1,12 +1,14 @@
 //! Casts without the app, for testing. Takes a command of `Command` as JSON on every line, and prints every event.
 //! Usage: cargo run --example console -- <settings file>
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn main() {
-    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
-
     // The app has this too. Without it, Windows lies about the size of monitors.
-    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::HiDpi::*;
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     let path = std::env::args().nth(1).expect("the settings file is missing");
     let show = |event| println!("{}", serde_json::to_string(&event).unwrap());
     let caster = cast::Caster::new(path.as_ref(), show).unwrap();
@@ -18,5 +20,5 @@ fn main() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn main() {}

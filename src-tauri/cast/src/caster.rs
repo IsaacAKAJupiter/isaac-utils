@@ -9,18 +9,15 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
-use windows::core::PWSTR;
 
 use crate::cast::{End, Watcher, cast};
 use crate::discovery::{Found, discover};
 use crate::live::{Choices, Live};
-use crate::monitors::{self, Monitor};
-use crate::only_one::OnlyOne;
 use crate::quality::{Limits, Quality};
 use crate::settings::Store;
 use crate::signaling::{Error, Signaling};
 use crate::stop::Stop;
+use crate::system::{self, OnlyOne, Screens, pc_name};
 
 const SEARCH_EVERY: Duration = Duration::from_secs(5);
 const FORGET_AFTER: Duration = Duration::from_secs(20);
@@ -64,6 +61,8 @@ pub enum Command {
     },
     Thumbnails,
     Identify,
+    /// Lets the desktop ask for another screen, now or when the next cast starts.
+    PickScreen,
 }
 
 /// What the user gets to see.
@@ -104,6 +103,41 @@ pub struct State {
     pub quality: Quality,
     pub receivers: Vec<ReceiverState>,
     pub monitors: Vec<Monitor>,
+    /// Only if the desktop lets the user pick the screen. There are no monitors then.
+    pub desktop: Option<DesktopState>,
+    pub encoder: EncoderState,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Monitor {
+    /// Such as \\.\DISPLAY1.
+    pub name: String,
+    pub number: u32,
+    pub main: bool,
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct DesktopState {
+    /// Its dialog is open.
+    pub picking: bool,
+    /// It uses the same screen next time, without asking.
+    pub remembers: bool,
+}
+
+/// What can make the video.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EncoderState {
+    Checking,
+    /// Nothing to tell the user.
+    Fine,
+    /// Although there is a graphics card.
+    Processor,
+    Missing,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -164,7 +198,8 @@ enum Job {
 }
 
 struct Shared {
-    store: Store,
+    store: Arc<Store>,
+    screens: Screens,
     live: Arc<Live>,
     limits: Limits,
     view: Mutex<View>,
@@ -192,14 +227,16 @@ impl Caster {
             "Isaac's Simple Screencast is already running on its own. Right-click its icon near the clock and quit it, \
              then try again.",
         )?;
-        let store = Store::open(settings).map_err(|e| format!("The cast settings could not be opened: {e}"))?;
+        let store = Arc::new(Store::open(settings).map_err(|e| format!("The cast settings could not be opened: {e}"))?);
         let choices =
             store.get(|s| Choices { paused: false, sound: !s.muted, monitor: s.monitor.clone(), quality: s.quality });
         let (changed, changes) = sync_channel(1);
         let (jobs, todo) = channel();
+        let live = Arc::new(Live::new(choices, changed));
         let shared = Arc::new(Shared {
+            screens: Screens::new(&store, &live),
             store,
-            live: Arc::new(Live::new(choices, changed)),
+            live,
             limits: Limits::default(),
             view: Mutex::default(),
             seen: Mutex::default(),
@@ -220,6 +257,10 @@ impl Caster {
             std::thread::spawn(move || work(&shared))
         };
         let mut threads = vec![run(Shared::search)];
+        run(|shared| {
+            system::check_encoder();
+            shared.live.show();
+        });
         let its = shared.clone();
         threads.push(std::thread::spawn(move || its.work(todo)));
         let its = shared.clone();
@@ -270,15 +311,16 @@ impl Caster {
                 if !shared.making_thumbnails.swap(true, SeqCst) {
                     let shared = shared.clone();
                     std::thread::spawn(move || {
-                        let images = monitors::thumbnails();
+                        let images = system::thumbnails();
                         shared.making_thumbnails.store(false, SeqCst);
                         (shared.on_event)(Event::Thumbnails { images });
                     });
                 }
             }
             Command::Identify => {
-                std::thread::spawn(|| monitors::identify(Duration::from_secs(2)));
+                std::thread::spawn(|| system::identify(Duration::from_secs(2)));
             }
+            Command::PickScreen => shared.screens.pick_again(),
         }
     }
 }
@@ -312,6 +354,7 @@ impl Shared {
                     let its = stop.clone();
                     let thread = std::thread::spawn(move || {
                         let message = shared.keep_casting(&its, picture, asked);
+                        shared.screens.close();
                         if !its.is_stopped() {
                             shared.store.change(|s| s.sound_on.clear());
                             shared.edit(|v| *v = View { message, ..Default::default() });
@@ -369,7 +412,7 @@ impl Shared {
                     stop.closes(None); // From here on, stopping first tells the receiver.
                     let watcher =
                         Watching { shared: self, receiver: signaling.peer.id.clone(), worked: AtomicBool::new(false) };
-                    let end = cast(stop, signaling, picture, &self.live, &watcher);
+                    let end = cast(stop, signaling, picture.then_some(&self.screens), &self.live, &watcher);
                     *worked = watcher.worked.into_inner();
                     return Ok(end);
                 }
@@ -512,7 +555,9 @@ impl Shared {
             monitor: now.monitor,
             quality: now.quality,
             receivers: self.receivers(),
-            monitors: monitors::list(),
+            monitors: system::monitors(),
+            desktop: self.screens.state(),
+            encoder: system::encoder_state(),
         };
         (self.on_event)(Event::State { state });
     }
@@ -540,14 +585,5 @@ impl Watcher for Watching<'_> {
 
     fn sending(&self, quality: Quality, reduced: bool) {
         self.shared.edit(|v| v.sending = Some((quality, reduced)));
-    }
-}
-
-fn pc_name() -> String {
-    let mut name = [0; 256];
-    let mut length = name.len() as u32;
-    match unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, Some(PWSTR(name.as_mut_ptr())), &mut length) } {
-        Ok(()) if length > 0 => String::from_utf16_lossy(&name[..length as usize]),
-        _ => "Windows PC".into(),
     }
 }
