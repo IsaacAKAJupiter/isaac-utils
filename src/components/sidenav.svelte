@@ -1,33 +1,7 @@
 <script lang="ts">
+    import { tools } from '../tools';
     import Icon from './icon.svelte';
 
-    const icons: { text: string; page: string; icon: any }[] = [
-        {
-            text: 'unix',
-            page: 'unix',
-            icon: '',
-        },
-        {
-            text: 'uuid',
-            page: 'uuid',
-            icon: '',
-        },
-        {
-            text: 'p2p',
-            page: 'p2p',
-            icon: '',
-        },
-        {
-            text: 'barcode',
-            page: 'barcode',
-            icon: '',
-        },
-        {
-            text: 'base64',
-            page: 'base64',
-            icon: '',
-        },
-    ];
     let { onPageChange }: { onPageChange: (p: string) => void } = $props();
 </script>
 
@@ -46,18 +20,18 @@
         </div>
 
         <div class="flex-1 overflow-auto scrollbar-thin">
-            {#each icons as icon}
+            {#each tools as tool (tool.id)}
                 <button
                     class="border-b border-white border-opacity-50 px-2 py-2 flex flex-col items-center justify-center w-full"
-                    onclick={() => onPageChange(icon.page)}
+                    onclick={() => onPageChange(tool.id)}
                 >
-                    {#if icon.icon}
+                    {#if tool.icon}
                         <Icon
-                            name={icon.icon}
+                            name={tool.icon}
                             class="text-4xl rounded-full border border-white mb-1"
                         />
                     {/if}
-                    <p class="text-sm">{icon.text}</p>
+                    <p class="text-sm">{tool.name}</p>
                 </button>
             {/each}
         </div>
