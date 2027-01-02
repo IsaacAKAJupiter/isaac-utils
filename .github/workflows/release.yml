@@ -103,5 +103,5 @@ jobs:
               env:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
               run: |
-                  cp app/build/outputs/apk/release/app-release.apk isaacs-simple-screencast.apk
-                  gh release upload "$GITHUB_REF_NAME" isaacs-simple-screencast.apk --repo "$GITHUB_REPOSITORY"
+                  cp app/build/outputs/apk/release/app-release.apk isaac-utils-android.apk
+                  gh release upload "$GITHUB_REF_NAME" isaac-utils-android.apk --repo "$GITHUB_REPOSITORY"
