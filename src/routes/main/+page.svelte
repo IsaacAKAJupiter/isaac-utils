@@ -15,6 +15,7 @@
     import { addAlert } from '../../stores/alert';
     import { initCast } from '../../stores/cast';
     import { configShortcutLastChange, configStore } from '../../stores/config';
+    import { initLink } from '../../stores/link';
     import { currentPage, isMinimized } from '../../stores/main-window';
     import { actions, tools, trayActions } from '../../tools';
     import { getConfig } from '../../util/config';
@@ -29,6 +30,7 @@
     let p2pUnlisten: UnlistenFn;
     let actionUnlisten: UnlistenFn;
     let castUnlisten: UnlistenFn;
+    let linkUnlisten: UnlistenFn;
     let trayActionsUnsubscriber: Unsubscriber;
     let configShortcutChangeUnsubscriber: Unsubscriber;
 
@@ -121,6 +123,7 @@
         actionUnlisten = await listen('e_action', runRequestedActions);
         await runRequestedActions();
 
+        linkUnlisten = await initLink();
         if (canCast) castUnlisten = await initCast();
     });
 
@@ -130,6 +133,7 @@
         p2pUnlisten?.();
         actionUnlisten?.();
         castUnlisten?.();
+        linkUnlisten?.();
         trayActionsUnsubscriber?.();
         configShortcutChangeUnsubscriber?.();
     });

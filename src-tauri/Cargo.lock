@@ -2701,6 +2701,7 @@ dependencies = [
  "enigo",
  "futures",
  "ipnet",
+ "link",
  "netdev",
  "sanitize-filename",
  "serde",
@@ -2968,6 +2969,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "link"
+version = "0.0.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.23.1",
+ "getrandom 0.4.4",
+ "hex",
+ "hmac",
+ "if-addrs",
+ "libc",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2",
+ "simple-dns",
+ "socket2",
+ "windows 0.62.2",
 ]
 
 [[package]]

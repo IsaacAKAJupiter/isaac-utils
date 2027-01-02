@@ -4,6 +4,7 @@
 mod actions;
 mod cast;
 mod get_selection;
+mod link;
 mod ws;
 
 use arboard::Clipboard;
@@ -355,12 +356,15 @@ pub fn run() {
         .manage(actions::Pending::default())
         .manage(UnixPopup::default())
         .manage(cast::Cast::default())
+        .manage(link::Devices::default())
         .invoke_handler(tauri::generate_handler![
             actions::c_take_actions,
             cast::c_cast_start,
             cast::c_cast_send,
             cast::c_cast_quit,
             cast::c_cast_should_resume,
+            link::c_link_start,
+            link::c_link_send,
             c_set_tray_actions,
             c_take_unix_popup,
             c_unix_to_readable,
@@ -372,6 +376,7 @@ pub fn run() {
         ])
         .setup(move |app| {
             let _ = make_tray(&app);
+            link::start(app.handle());
 
             if let Some(action) = action {
                 actions::request(app.handle(), action);
