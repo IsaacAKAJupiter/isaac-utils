@@ -19,6 +19,8 @@ pub struct Saved {
     pub id: String,
     /// Whether others can find this device and pair with it.
     pub visible: bool,
+    /// Where received files go, if not to the usual folder.
+    pub folder: Option<PathBuf>,
     pub devices: BTreeMap<String, Device>,
     /// From a newer version.
     #[serde(flatten)]
@@ -32,6 +34,8 @@ pub struct Device {
     pub name: String,
     /// The last one that worked, with its port.
     pub address: String,
+    /// Takes files from it without asking.
+    pub always_accept: bool,
     /// Only this user can unlock it on Windows, or read it elsewhere.
     key: String,
     #[serde(flatten)]
@@ -40,7 +44,7 @@ pub struct Device {
 
 impl Default for Saved {
     fn default() -> Self {
-        Saved { id: hex::encode(random::<8>()), visible: true, devices: BTreeMap::new(), rest: Map::new() }
+        Saved { id: hex::encode(random::<8>()), visible: true, folder: None, devices: BTreeMap::new(), rest: Map::new() }
     }
 }
 

@@ -1,6 +1,6 @@
 //! Keeps this device findable and reachable, and does what the user asks.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -10,12 +10,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::connection::{Connection, DEFAULT_PORT, Error, Hello, Message, clean_name};
+use crate::connection::{Connection, DEFAULT_PORT, Error, Hello, Listed, Message, clean_name, shorten};
 use crate::discovery::{self, Answer, Found, discover, networks};
+use crate::files::{Listing, describe, top_name};
 use crate::pairing::random;
 use crate::stop::Stop;
 use crate::store::Store;
-use crate::system::computer_name;
+use crate::system::{computer_name, free_space};
+use crate::transfer::{self, PATIENCE, Trouble};
 
 const SEARCH_EVERY: Duration = Duration::from_secs(5);
 const FORGET_AFTER: Duration = Duration::from_secs(20);
@@ -32,6 +34,10 @@ const MAX_CONNECTIONS: usize = 16;
 
 const MAX_TEXT: usize = 1_000_000;
 const MAX_ITEMS: usize = 200;
+
+/// How many names of files the user sees.
+const MAX_NAMES: usize = 3;
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
 /// What the user does.
 #[derive(Debug, Deserialize)]
@@ -64,8 +70,34 @@ pub enum Command {
         to: String,
         text: String,
     },
+    /// Files and folders, which are sent together.
+    SendFiles {
+        to: String,
+        paths: Vec<PathBuf>,
+    },
+    /// Takes the files that a device wants to send.
+    Accept {
+        id: String,
+    },
+    /// Stops sending or receiving something, or doesn't accept it.
+    Cancel {
+        id: String,
+    },
+    /// Sends something that didn't arrive once more.
+    Again {
+        id: String,
+    },
     RemoveItem {
         id: String,
+    },
+    /// Whether a device's files arrive without asking.
+    AlwaysAccept {
+        id: String,
+        on: bool,
+    },
+    /// Where received files go. Nothing means the usual folder.
+    Folder {
+        path: Option<PathBuf>,
     },
 }
 
@@ -77,6 +109,8 @@ pub enum Event {
     Items { items: Vec<Item> },
     /// A new or changed one.
     Item { item: Item },
+    /// How many bytes of an item's files were sent or received so far.
+    Progress { id: String, done: u64 },
     /// The user paired with a device, or already had.
     Paired { id: String },
 }
@@ -93,9 +127,12 @@ pub struct State {
     pub pairing: Option<PairingState>,
     /// Why the last pairing failed.
     pub message: String,
+    /// Where received files go.
+    pub folder: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceState {
     pub id: String,
     pub name: String,
@@ -103,6 +140,7 @@ pub struct DeviceState {
     /// Found on the network just now.
     pub here: bool,
     pub paired: bool,
+    pub always_accept: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -131,23 +169,63 @@ pub struct Item {
     pub incoming: bool,
     /// Milliseconds since 1970.
     pub at: u64,
-    pub text: String,
+    #[serde(flatten)]
+    pub content: Content,
     #[serde(flatten)]
     pub status: Status,
+    /// What to send again if it fails.
+    #[serde(skip)]
+    paths: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Content {
+    Text {
+        text: String,
+    },
+    Files {
+        /// Of the first few files and folders that were chosen.
+        names: Vec<String>,
+        /// How many were chosen.
+        chosen: usize,
+        /// Including those in folders.
+        files: usize,
+        size: u64,
+        done: u64,
+        /// The first one, once it's received.
+        saved: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum Status {
-    Sending,
+    /// Looking up what to send, or connecting.
+    Starting,
+    /// The other side has to accept it.
+    Waiting,
+    /// This user has to accept it.
+    Asking,
+    Moving,
     /// Arrived, at whichever side it was for.
     Done,
     Failed { reason: String },
+    /// By this user.
+    Cancelled,
+}
+
+impl Status {
+    fn is_final(&self) -> bool {
+        matches!(self, Status::Done | Status::Failed { .. } | Status::Cancelled)
+    }
 }
 
 pub struct Options {
     /// The file to keep pairings in.
     pub settings: PathBuf,
+    /// Where received files go, unless the user picks another folder.
+    pub downloads: PathBuf,
     /// Instead of the computer's name.
     pub name: Option<String>,
     /// Where to listen. Port 0 picks a free one.
@@ -157,9 +235,17 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn new(settings: PathBuf) -> Options {
-        Options { settings, name: None, listen: (Ipv4Addr::UNSPECIFIED, DEFAULT_PORT).into(), find: true }
+    pub fn new(settings: PathBuf, downloads: PathBuf) -> Options {
+        let listen = (Ipv4Addr::UNSPECIFIED, DEFAULT_PORT).into();
+        Options { settings, downloads, name: None, listen, find: true }
     }
+}
+
+/// Something that is being sent or received.
+#[derive(Default)]
+struct Transfer {
+    stop: Stop,
+    accepted: bool,
 }
 
 struct Pairing {
@@ -184,7 +270,10 @@ struct Shared {
     port: AtomicU16,
     view: Mutex<View>,
     seen: Mutex<HashMap<String, (Found, Instant)>>,
+    /// Changes are sent while this is locked, so that they arrive in order.
     items: Mutex<VecDeque<Item>>,
+    /// By the ID of the item.
+    transfers: Mutex<HashMap<String, Transfer>>,
     looking: AtomicBool,
     pairing_rests_until: Mutex<Option<Instant>>,
     incoming: AtomicUsize,
@@ -216,6 +305,7 @@ impl Link {
             view: Mutex::default(),
             seen: Mutex::default(),
             items: Mutex::default(),
+            transfers: Mutex::default(),
             looking: AtomicBool::new(false),
             pairing_rests_until: Mutex::default(),
             incoming: AtomicUsize::new(0),
@@ -247,8 +337,7 @@ impl Link {
         match command {
             Command::State => {
                 shared.send_state();
-                let items = shared.items.lock().unwrap().iter().cloned().collect();
-                (shared.on_event)(Event::Items { items });
+                shared.send_items();
             }
             Command::Look { on } => {
                 shared.looking.store(on, SeqCst);
@@ -278,11 +367,39 @@ impl Link {
                 shared.save(|s| s.visible = on);
                 shared.answering.lock().unwrap().stop();
             }
-            Command::SendText { to, text } => shared.start_text(to, text),
+            Command::SendText { to, text } => shared.start(to, Content::Text { text }, Vec::new()),
+            Command::SendFiles { to, paths } if !paths.is_empty() => {
+                let names = paths.iter().take(MAX_NAMES).map(|p| top_name(p)).collect();
+                let content = Content::Files { names, chosen: paths.len(), files: 0, size: 0, done: 0, saved: None };
+                shared.start(to, content, paths);
+            }
+            Command::SendFiles { .. } => {}
+            Command::Accept { id } => {
+                if let Some(transfer) = shared.transfers.lock().unwrap().get_mut(&id) {
+                    transfer.accepted = true;
+                }
+            }
+            Command::Cancel { id } => {
+                if let Some(transfer) = shared.transfers.lock().unwrap().get(&id) {
+                    transfer.stop.stop();
+                }
+                shared.settle(&id, Status::Cancelled, None);
+            }
+            Command::Again { id } => {
+                let mut items = shared.items.lock().unwrap();
+                let failed = |i: &Item| i.id == id && !i.incoming && i.status.is_final() && i.status != Status::Done;
+                let Some(item) = items.iter().position(failed).and_then(|at| items.remove(at)) else { return };
+                drop(items);
+                shared.send_items();
+                shared.start(item.device, item.content, item.paths);
+            }
+            Command::AlwaysAccept { id, on } => {
+                shared.save(|s| s.devices.get_mut(&id).into_iter().for_each(|d| d.always_accept = on));
+            }
+            Command::Folder { path } => shared.save(|s| s.folder = path),
             Command::RemoveItem { id } => {
-                shared.items.lock().unwrap().retain(|i| i.id != id || i.status == Status::Sending);
-                let items = shared.items.lock().unwrap().iter().cloned().collect();
-                (shared.on_event)(Event::Items { items });
+                shared.items.lock().unwrap().retain(|i| i.id != id || !i.status.is_final());
+                shared.send_items();
             }
         }
     }
@@ -332,7 +449,7 @@ impl Shared {
             id: self.store.get(|s| s.id.clone()),
             name: self.name.clone(),
             port: self.port.load(SeqCst),
-            can: vec!["text".into()],
+            can: vec!["text".into(), "files".into()],
             ..Default::default()
         }
     }
@@ -473,9 +590,17 @@ impl Shared {
         self.send_state();
         // Until the other side hangs up, or says nothing for a while.
         while let Ok(message) = c.receive(IDLE_TIMEOUT) {
-            if let Message::Text { id: item, text } = message {
-                self.got_text(&id, &name, &item, text);
-                c.send(&Message::Received { id: item })?;
+            match message {
+                Message::Text { id: item, text } => {
+                    self.got_text(&id, &name, &item, text);
+                    c.send(&Message::Received { id: item })?;
+                }
+                Message::Files { id: item, files, folders } => {
+                    if !self.got_files(&mut c, &item, &files, &folders, stop) {
+                        return Ok(());
+                    }
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -502,7 +627,9 @@ impl Shared {
             return;
         }
         let (device, name) = (device.into(), name.into());
-        self.add(Item { id, device, name, incoming: true, at: now(), text, status: Status::Done });
+        let content = Content::Text { text };
+        let status = Status::Done;
+        self.add(Item { id, device, name, incoming: true, at: now(), content, status, paths: Vec::new() });
     }
 
     // Pairing
@@ -600,47 +727,192 @@ impl Shared {
 
     // Sending
 
-    fn start_text(self: &Arc<Self>, to: String, text: String) {
+    fn start(self: &Arc<Self>, to: String, content: Content, paths: Vec<PathBuf>) {
         let name = self.store.get(|s| s.devices.get(&to).map(|d| d.name.clone())).unwrap_or_default();
         let id = hex::encode(random::<8>());
-        let mut item = Item { id, device: to, name, incoming: false, at: now(), text, status: Status::Sending };
-        if item.text.len() > MAX_TEXT {
+        let status = Status::Starting;
+        let mut item = Item { id, device: to, name, incoming: false, at: now(), content, status, paths };
+        if let Content::Text { text } = &mut item.content
+            && text.len() > MAX_TEXT
+        {
             // Not kept, as it would only be in the way.
-            item.text = crate::connection::shorten(&item.text, 200).into();
+            *text = shorten(text, 200).into();
             item.status = Status::Failed { reason: "That's too long to send as text.".into() };
             return self.add(item);
         }
         self.add(item.clone());
         self.run(move |shared, stop| {
-            let status = match shared.send_text(&item, &stop) {
-                Ok(()) => Status::Done,
-                Err(Error::Rejected(reason)) => Status::Failed { reason },
-                Err(Error::Broken(text)) => {
-                    eprintln!("link: could not send: {text}");
-                    Status::Failed { reason: format!("{} can't be reached.", item.name) }
-                }
+            shared.transfers.lock().unwrap().insert(item.id.clone(), Transfer { stop: stop.clone(), accepted: true });
+            // The user may have been faster.
+            if shared.items.lock().unwrap().iter().any(|i| i.id == item.id && i.status.is_final()) {
+                stop.stop();
+            }
+            let result = match &item.content {
+                Content::Text { text } => shared.send_text(&item, text, &stop),
+                Content::Files { .. } => shared.send_files(&item, &stop),
             };
-            shared.add(Item { status, ..item });
+            shared.transfers.lock().unwrap().remove(&item.id);
+            shared.settle(&item.id, result.map_or_else(|why| why_not(why, &item.name), |()| Status::Done), None);
         });
     }
 
-    fn send_text(&self, item: &Item, stop: &Stop) -> Result<(), Error> {
-        let mut c = self.reach(&item.device, &item.name, stop)?;
-        if !c.peer.can.iter().any(|can| can == "text") {
-            return Err(Error::Rejected(format!("{} can't receive text.", item.name)));
-        }
-        c.send(&Message::Text { id: item.id.clone(), text: item.text.clone() })?;
+    fn send_text(&self, item: &Item, text: &str, stop: &Stop) -> Result<(), Trouble> {
+        let mut c = self.reach(item, "text", stop)?;
+        self.change(&item.id, |i| i.status = Status::Moving);
+        c.send(&Message::Text { id: item.id.clone(), text: text.into() })?;
         let since = Instant::now();
         while since.elapsed() < CONFIRM_TIMEOUT {
             if c.receive(CONFIRM_TIMEOUT)? == (Message::Received { id: item.id.clone() }) {
                 return Ok(());
             }
         }
-        Err(Error::Broken("it didn't confirm".into()))
+        Err(Error::Broken("it didn't confirm".into()).into())
+    }
+
+    fn send_files(&self, item: &Item, stop: &Stop) -> Result<(), Trouble> {
+        let listing =
+            Listing::new(&item.paths, &|| !stop.is_stopped()).map_err(|why| Trouble::Here(why, String::new()))?;
+        let (count, total) = (listing.files.len(), listing.size());
+        self.change(&item.id, |i| {
+            if let Content::Files { files, size, done, .. } = &mut i.content {
+                (*files, *size, *done) = (count, total, 0);
+            }
+        });
+        let mut c = self.reach(item, "files", stop)?;
+        c.allow(PATIENCE)?;
+        self.change(&item.id, |i| i.status = Status::Waiting);
+        let mut progress = self.progress(&item.id);
+        let result = transfer::send(&mut c, &item.id, &listing, &self.name, stop, &mut progress);
+        if let Err(why) = &result {
+            transfer::end(&mut c, &item.id, why, &self.name, stop);
+        }
+        result
+    }
+
+    /// Takes how many bytes were moved, and tells the user now and then. The first time, it has just begun.
+    fn progress<'a>(&'a self, id: &'a str) -> impl FnMut(u64) + 'a {
+        let mut last: Option<Instant> = None;
+        move |moved| {
+            if last.is_none() {
+                self.change(id, |i| i.status = Status::Moving);
+            } else if last.is_some_and(|last| last.elapsed() < PROGRESS_EVERY) {
+                return;
+            }
+            last = Some(Instant::now());
+            let mut items = self.items.lock().unwrap();
+            if let Some(item) = items.iter_mut().find(|i| i.id == id)
+                && let Content::Files { done, .. } = &mut item.content
+            {
+                *done = moved;
+            }
+            (self.on_event)(Event::Progress { id: id.into(), done: moved });
+        }
+    }
+
+    // Receiving files
+
+    /// The folder for received files, and whether the user picked it.
+    fn folder(&self) -> (PathBuf, bool) {
+        match self.store.get(|s| s.folder.clone()) {
+            Some(folder) => (folder, true),
+            None => (self.options.downloads.clone(), false),
+        }
+    }
+
+    /// Returns whether the connection can still be used.
+    fn got_files(&self, c: &mut Connection, sent_id: &str, files: &[Listed], folders: &[String], stop: &Stop) -> bool {
+        let (device, name) = (c.peer.id.clone(), c.peer.name.clone());
+        let id = format!("{device}:{sent_id}");
+        let size = files.iter().try_fold(0u64, |all, f| all.checked_add(f.size)).unwrap_or(u64::MAX);
+        // In the order in which they were sent.
+        let mut tops: Vec<&str> = Vec::new();
+        let mut known = HashSet::new();
+        for path in folders.iter().chain(files.iter().map(|f| &f.path)) {
+            let top = path.split('/').next().unwrap_or_default();
+            if known.insert(top) {
+                tops.push(top);
+            }
+        }
+        let content = Content::Files {
+            names: tops.iter().take(MAX_NAMES).map(|n| clean_name(n)).collect(),
+            chosen: tops.len(),
+            files: files.len(),
+            size,
+            done: 0,
+            saved: None,
+        };
+        let accepted = self.store.get(|s| s.devices.get(&device).is_some_and(|d| d.always_accept));
+        {
+            let mut transfers = self.transfers.lock().unwrap();
+            if transfers.contains_key(&id) {
+                return false;
+            }
+            transfers.insert(id.clone(), Transfer { stop: stop.clone(), accepted });
+        }
+        let status = if accepted { Status::Starting } else { Status::Asking };
+        let at = now();
+        let item =
+            Item { id: id.clone(), device, name: name.clone(), incoming: true, at, content, status, paths: Vec::new() };
+        self.add(item);
+        let result = self.take_files(c, &id, sent_id, files, folders, size, stop);
+        if let Err(why) = &result {
+            transfer::end(c, sent_id, why, &self.name, stop);
+        }
+        self.transfers.lock().unwrap().remove(&id);
+        let worked = result.is_ok();
+        match result {
+            Ok(saved) => self.settle(&id, Status::Done, saved.into_iter().next()),
+            Err(why) => self.settle(&id, why_not(why, &name), None),
+        }
+        worked
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn take_files(
+        &self,
+        c: &mut Connection,
+        id: &str,
+        sent_id: &str,
+        files: &[Listed],
+        folders: &[String],
+        size: u64,
+        stop: &Stop,
+    ) -> Result<Vec<PathBuf>, Trouble> {
+        c.allow(PATIENCE)?;
+        let accepted = || self.transfers.lock().unwrap().get(id).is_some_and(|t| t.accepted).then_some(());
+        transfer::wait(c, stop, accepted, |_| None)?;
+        let (folder, picked) = self.folder();
+        // A chosen one that is gone may be on a disk that isn't plugged in. Making it again would hide that.
+        let ready = if picked { folder.read_dir().map(drop) } else { std::fs::create_dir_all(&folder) };
+        let free = ready.and_then(|()| free_space(&folder)).map_err(|e| {
+            let here = format!("Could not save it in {}: {}", folder.display(), describe(&e));
+            Trouble::Here(here, format!("{} has no folder to save it in.", self.name))
+        })?;
+        if free < size {
+            let there = format!("{} doesn't have enough free space.", self.name);
+            return Err(Trouble::Here(format!("There isn't enough free space in {}.", folder.display()), there));
+        }
+        let mut progress = self.progress(id);
+        progress(0);
+        transfer::receive(c, sent_id, (files, folders), &folder, &self.name, progress)
     }
 
     /// Connects to a paired device, wherever it is now.
-    fn reach(&self, id: &str, name: &str, stop: &Stop) -> Result<Connection, Error> {
+    fn reach(&self, item: &Item, to_take: &str, stop: &Stop) -> Result<Connection, Trouble> {
+        let c = self.connect(&item.device, &item.name, stop).map_err(|e| match e {
+            Error::Broken(text) if !stop.is_stopped() => {
+                eprintln!("link: could not connect: {text}");
+                Error::Rejected(format!("{} can't be reached.", item.name))
+            }
+            e => e,
+        })?;
+        if !c.peer.can.iter().any(|can| can == to_take) {
+            return Err(Error::Rejected(format!("{} can't receive {to_take}.", item.name)).into());
+        }
+        Ok(c)
+    }
+
+    fn connect(&self, id: &str, name: &str, stop: &Stop) -> Result<Connection, Error> {
         let again = || Error::Rejected(format!("{name} isn't paired with this device any more. Pair them again."));
         let (key, saved) = self
             .store
@@ -677,11 +949,41 @@ impl Shared {
             Some(old) => *old = item.clone(),
             None => items.push_back(item.clone()),
         }
-        if items.len() > MAX_ITEMS {
-            items.pop_front();
+        if items.len() > MAX_ITEMS
+            && let Some(oldest) = items.iter().position(|i| i.status.is_final())
+        {
+            items.remove(oldest);
         }
-        drop(items);
         (self.on_event)(Event::Item { item });
+    }
+
+    fn send_items(&self) {
+        let items = self.items.lock().unwrap();
+        (self.on_event)(Event::Items { items: items.iter().cloned().collect() });
+    }
+
+    /// Changes an item that hasn't ended yet.
+    fn change(&self, id: &str, edit: impl FnOnce(&mut Item)) {
+        let mut items = self.items.lock().unwrap();
+        let Some(item) = items.iter_mut().find(|i| i.id == id && !i.status.is_final()) else { return };
+        edit(item);
+        (self.on_event)(Event::Item { item: item.clone() });
+    }
+
+    /// Says how something ended. What the user cancelled stays cancelled, unless it was already done by then.
+    fn settle(&self, id: &str, status: Status, first_saved: Option<PathBuf>) {
+        let mut items = self.items.lock().unwrap();
+        let Some(item) = items.iter_mut().find(|i| i.id == id) else { return };
+        if item.status.is_final() && status != Status::Done {
+            return;
+        }
+        if let Content::Files { size, done, saved, .. } = &mut item.content
+            && status == Status::Done
+        {
+            (*done, *saved) = (*size, first_saved);
+        }
+        item.status = status;
+        (self.on_event)(Event::Item { item: item.clone() });
     }
 
     fn edit(&self, edit: impl FnOnce(&mut View)) {
@@ -694,14 +996,15 @@ impl Shared {
         let mut all: BTreeMap<_, _> = self.store.get(|s| {
             let state = |(id, d): (&String, &crate::store::Device)| {
                 let (name, address) = (d.name.clone(), d.address.clone());
-                (id.clone(), DeviceState { id: id.clone(), name, address, here: false, paired: true })
+                (id.clone(), DeviceState { id: id.clone(), name, address, here: false, paired: true, always_accept: d.always_accept })
             };
             s.devices.iter().map(state).collect()
         });
         for (id, (f, _)) in &*self.seen.lock().unwrap() {
             let Found { id, name, address } = Found { id: id.clone(), ..f.clone() };
-            let paired = all.contains_key(&id);
-            all.insert(id.clone(), DeviceState { id, name, address, here: true, paired });
+            let known = all.get(&id);
+            let (paired, always_accept) = (known.is_some(), known.is_some_and(|d| d.always_accept));
+            all.insert(id.clone(), DeviceState { id, name, address, here: true, paired, always_accept });
         }
         let mut all: Vec<_> = all.into_values().collect();
         all.sort_by(|a, b| (!a.paired, !a.here, &a.name, &a.id).cmp(&(!b.paired, !b.here, &b.name, &b.id)));
@@ -724,6 +1027,7 @@ impl Shared {
             devices,
             pairing: view.pairing.as_ref().map(|p| p.state.clone()),
             message: view.message.clone(),
+            folder: self.folder().0,
         };
         (self.on_event)(Event::State { state });
     }
@@ -736,6 +1040,19 @@ impl Drop for Slot {
     fn drop(&mut self) {
         self.0.edit(|v| v.pairing = None);
     }
+}
+
+fn why_not(why: Trouble, name: &str) -> Status {
+    let reason = match why {
+        Trouble::Here(reason, _) | Trouble::Connection(Error::Rejected(reason)) => reason,
+        // It comes from elsewhere.
+        Trouble::There(reason) => shorten(&reason.replace(char::is_control, " "), 500).into(),
+        Trouble::Connection(Error::Broken(text)) => {
+            eprintln!("link: a transfer ended: {text}");
+            format!("The connection to {name} was lost.")
+        }
+    };
+    Status::Failed { reason }
 }
 
 fn now() -> u64 {

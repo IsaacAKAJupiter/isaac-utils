@@ -3,7 +3,6 @@ import { derived, get, readable } from 'svelte/store';
 import Barcode from '../components/barcode/base.svelte';
 import Base64 from '../components/base64/base.svelte';
 import Cast from '../components/cast/base.svelte';
-import P2P from '../components/p2p/base.svelte';
 import Send from '../components/send/base.svelte';
 import Unix from '../components/unix/base.svelte';
 import UUID from '../components/uuid/base.svelte';
@@ -52,7 +51,6 @@ export const tools: Tool[] = [
     },
     { id: 'uuid', name: 'uuid', component: UUID },
     { id: 'send', name: 'send', component: Send },
-    { id: 'p2p', name: 'p2p', component: P2P },
     ...(canCast ? [cast] : []),
     { id: 'barcode', name: 'barcode', component: Barcode },
     { id: 'base64', name: 'base64', component: Base64 },

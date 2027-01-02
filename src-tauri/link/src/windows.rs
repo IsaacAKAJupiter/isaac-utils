@@ -5,12 +5,14 @@ use std::io;
 use std::net::TcpStream;
 use std::os::windows::io::AsRawSocket;
 use std::path::Path;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Networking::WinSock::{POLLRDNORM, SOCKET, WSAPOLLFD, WSAPoll};
 use windows::Win32::Security::Cryptography::*;
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
-use windows::core::PWSTR;
+use windows::core::{HSTRING, PWSTR};
 
 pub fn computer_name() -> String {
     let mut name = [0; 256];
@@ -21,14 +23,21 @@ pub fn computer_name() -> String {
     }
 }
 
-/// Waits a moment until there's something to read, or the other side closed the connection.
-pub fn has_news(stream: &TcpStream) -> io::Result<bool> {
+/// Waits until there's something to read, or the other side closed the connection. Returns false after `wait`.
+pub fn has_news(stream: &TcpStream, wait: Duration) -> io::Result<bool> {
     let fd = SOCKET(stream.as_raw_socket() as usize);
     let mut wanted = WSAPOLLFD { fd, events: POLLRDNORM, ..Default::default() };
-    match unsafe { WSAPoll(&mut wanted, 1, 100) } {
+    match unsafe { WSAPoll(&mut wanted, 1, wait.as_millis() as i32) } {
         ..0 => Err(io::Error::last_os_error()),
         count => Ok(count > 0),
     }
+}
+
+/// How many bytes this user can still save there.
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    let mut free = 0;
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(folder), Some(&mut free), None, None)? };
+    Ok(free)
 }
 
 /// Other users can't read what's in this user's folders.

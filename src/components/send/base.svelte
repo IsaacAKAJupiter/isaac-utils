@@ -41,7 +41,7 @@
                     <Compose link={$linkState} bind:text />
                 {/if}
             </div>
-            <Items />
+            <Items folder={$linkState.folder} />
         {:else if $linkProblem}
             <div class="bg-accent rounded-sm p-4">
                 <p class="mb-4">{$linkProblem}</p>

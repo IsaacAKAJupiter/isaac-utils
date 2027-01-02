@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { get, writable } from 'svelte/store';
+import { formatBytes } from '../util/format';
 import { sendNotification } from '../util/notification';
 import { currentPage } from './main-window';
 
@@ -12,6 +13,8 @@ export interface LinkDevice {
     /** Found on the network just now. */
     here: boolean;
     paired: boolean;
+    /** Its files arrive without asking. */
+    alwaysAccept: boolean;
 }
 
 export type LinkPairing = { name: string } & (
@@ -33,6 +36,8 @@ export interface LinkState {
     pairing: LinkPairing | null;
     /** Why the last pairing failed. */
     message: string;
+    /** Where received files go. */
+    folder: string;
 }
 
 /** Something sent or received. */
@@ -43,13 +48,45 @@ export type LinkItem = {
     incoming: boolean;
     /** Milliseconds since 1970. */
     at: number;
+} & (LinkText | LinkFiles) &
+    (
+        | {
+              /** Asking is when this user has to accept it, and waiting when the other one has to. */
+              status:
+                  | 'starting'
+                  | 'waiting'
+                  | 'asking'
+                  | 'moving'
+                  | 'done'
+                  | 'cancelled';
+          }
+        | { status: 'failed'; reason: string }
+    );
+
+interface LinkText {
+    kind: 'text';
     text: string;
-} & ({ status: 'sending' | 'done' } | { status: 'failed'; reason: string });
+}
+
+export interface LinkFiles {
+    kind: 'files';
+    /** Of the first few files and folders that were chosen. */
+    names: string[];
+    /** How many were chosen. */
+    chosen: number;
+    /** Including those in folders. */
+    files: number;
+    size: number;
+    done: number;
+    /** Where the first one is, once it's received. */
+    saved: string | null;
+}
 
 type LinkEvent =
     | { event: 'state'; state: LinkState }
     | { event: 'items'; items: LinkItem[] }
     | { event: 'item'; item: LinkItem }
+    | { event: 'progress'; id: string; done: number }
     | { event: 'paired'; id: string };
 
 export type LinkCommand =
@@ -57,8 +94,15 @@ export type LinkCommand =
     | { do: 'look' | 'visible'; on: boolean }
     | { do: 'pair'; id: string; name: string; address: string }
     | { do: 'pin'; pin: string }
-    | { do: 'forget' | 'removeItem'; id: string }
-    | { do: 'sendText'; to: string; text: string };
+    | {
+          do: 'forget' | 'removeItem' | 'accept' | 'cancel' | 'again';
+          id: string;
+      }
+    | { do: 'sendText'; to: string; text: string }
+    | { do: 'sendFiles'; to: string; paths: string[] }
+    | { do: 'alwaysAccept'; id: string; on: boolean }
+    /** Null means the usual folder. */
+    | { do: 'folder'; path: string | null };
 
 /** Null until it's ready. */
 export const linkState = writable<LinkState | null>(null);
@@ -110,20 +154,53 @@ async function handleLinkEvent(event: LinkEvent) {
             break;
         case 'item': {
             const { item } = event;
-            const isNew = !get(linkItems).some((i) => i.id === item.id);
+            const before = get(linkItems).find((i) => i.id === item.id);
             linkItems.update((items) =>
-                isNew
-                    ? [...items, item]
-                    : items.map((i) => (i.id === item.id ? item : i))
+                before
+                    ? items.map((i) => (i.id === item.id ? item : i))
+                    : [...items, item]
             );
-            if (item.incoming && isNew) {
-                await notifyIfAway(`Text from ${item.name}`, item.text);
+            if (item.incoming && item.status !== before?.status) {
+                await notifyAbout(item);
             }
             break;
         }
+        case 'progress':
+            linkItems.update((items) =>
+                items.map((i) =>
+                    i.id === event.id && i.kind === 'files'
+                        ? { ...i, done: event.done }
+                        : i
+                )
+            );
+            break;
         case 'paired':
             linkChosen.set(event.id);
             break;
+    }
+}
+
+/** Such as "a.txt, b.txt and 3 more". */
+export function describeFiles({ names, chosen }: LinkFiles) {
+    const more = chosen - names.length;
+    return names.join(', ') + (more > 0 ? ` and ${more} more` : '');
+}
+
+async function notifyAbout(item: LinkItem) {
+    if (item.kind === 'text') {
+        await notifyIfAway(`Text from ${item.name}`, item.text);
+        return;
+    }
+    const files = describeFiles(item);
+    if (item.status === 'asking') {
+        await notifyIfAway(
+            `${item.name} Wants to Send Files`,
+            `${files} (${formatBytes(item.size, 1)}). Open Isaac Utils to accept.`
+        );
+    } else if (item.status === 'done') {
+        await notifyIfAway(`Files from ${item.name}`, files);
+    } else if (item.status === 'failed') {
+        await notifyIfAway(`Files from ${item.name} Failed`, item.reason);
     }
 }
 

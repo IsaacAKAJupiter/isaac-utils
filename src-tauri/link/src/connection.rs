@@ -3,10 +3,10 @@
 //! Everything is sent in frames: four bytes with the length, and then that many bytes. Both sides first say hello. Then
 //! they prove that they're paired, or pair. Everything after that is encrypted.
 //!
-//! An encrypted frame starts with a byte for its kind. So far there are only messages, in JSON.
+//! An encrypted frame starts with a byte for its kind: a message in JSON, or a piece of a file.
 
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
@@ -24,11 +24,18 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 const PIN_TIMEOUT: Duration = Duration::from_secs(120);
 const PIN_TRIES: u32 = 3;
 
+/// How often to look whether something was stopped.
+const NEWS_WAIT: Duration = Duration::from_millis(100);
+
 /// Before the other side has proved who it is, and after.
 const MAX_FIRST_FRAME: usize = 16 * 1024;
 const MAX_FRAME: usize = 8 * 1024 * 1024;
 
 const MESSAGE: u8 = 0;
+const DATA: u8 = 1;
+
+/// What encrypting adds, and the byte for the kind.
+const FRAME_EXTRA: usize = 17;
 
 /// What paired devices send each other.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,13 +45,51 @@ pub enum Message {
         id: String,
         text: String,
     },
+    /// Files that the sender wants to send. They follow in this order, as data, once the other side accepts them.
+    Files {
+        id: String,
+        files: Vec<Listed>,
+        #[serde(default)]
+        folders: Vec<String>,
+    },
+    Accepted {
+        id: String,
+    },
+    /// All data of a file has been sent.
+    FileEnd {
+        /// SHA-256, in hex.
+        hash: String,
+    },
     /// The item with that ID arrived.
     Received {
         id: String,
     },
+    /// Either side gave up, or didn't want it. The text is meant for the user.
+    Ended {
+        id: String,
+        reason: String,
+    },
+    /// Said now and then while there is nothing else to say.
+    StillHere,
     /// From a newer version.
     #[serde(other)]
     Unknown,
+}
+
+/// A file that is going to be sent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Listed {
+    /// Starts with the name of the file or folder that the user chose. Always with slashes.
+    pub path: String,
+    pub size: u64,
+    /// Milliseconds since 1970, or 0.
+    #[serde(default)]
+    pub modified: u64,
+}
+
+pub enum News {
+    Message(Message),
+    Data(Vec<u8>),
 }
 
 /// What devices say before the connection is encrypted.
@@ -223,7 +268,7 @@ impl Connection {
 
     /// Nothing should arrive while the user types, unless the other side gives up.
     fn check_open(&mut self) -> Result<()> {
-        if !has_news(&self.stream)? {
+        if !has_news(&self.stream, NEWS_WAIT)? {
             return Ok(());
         }
         self.hear(ANSWER_TIMEOUT)?;
@@ -352,25 +397,82 @@ impl Connection {
 
     /// Only works once paired.
     pub fn send(&mut self, message: &Message) -> Result<()> {
+        if self.send_if_it_fits(message)? { Ok(()) } else { broken("that is too big to send") }
+    }
+
+    /// Returns false, and sends nothing, if it's more than the other side takes at once.
+    pub fn send_if_it_fits(&mut self, message: &Message) -> Result<bool> {
+        let message = serde_json::to_vec(message).expect("always valid");
+        if message.len() + FRAME_EXTRA > MAX_FRAME {
+            return Ok(false);
+        }
+        self.send_frame(MESSAGE, &message).map(|()| true)
+    }
+
+    /// A piece of a file.
+    pub fn send_data(&mut self, data: &[u8]) -> Result<()> {
+        self.send_frame(DATA, data)
+    }
+
+    fn send_frame(&mut self, kind: u8, data: &[u8]) -> Result<()> {
         let Some((seal, _)) = &mut self.ciphers else { return broken("not paired yet") };
-        let mut frame = vec![MESSAGE];
-        serde_json::to_writer(&mut frame, message).expect("always valid");
+        let mut frame = Vec::with_capacity(data.len() + FRAME_EXTRA);
+        frame.push(kind);
+        frame.extend_from_slice(data);
         write_frame(&mut self.stream, &seal.seal(&frame))
     }
 
-    /// Waits for the next message, but only so long. Skips what only newer versions know.
-    pub fn receive(&mut self, timeout: Duration) -> Result<Message> {
+    /// Waits for the next message or piece of a file, but only so long. Skips what only newer versions know.
+    pub fn next(&mut self, timeout: Duration) -> Result<News> {
         let Some((_, open)) = &mut self.ciphers else { return broken("not paired yet") };
         let deadline = Instant::now() + timeout;
         loop {
             let frame = read_frame(&mut self.stream, MAX_FRAME, Some(deadline), &self.stop)?;
-            match open.open(&frame).as_deref() {
-                Some([MESSAGE, message @ ..]) => match parse(message)? {
+            let Some(mut frame) = open.open(&frame) else {
+                return broken("something was damaged or changed on the way");
+            };
+            match frame.first() {
+                Some(&MESSAGE) => match parse(&frame[1..])? {
                     Message::Unknown => {}
-                    message => return Ok(message),
+                    message => return Ok(News::Message(message)),
                 },
-                Some(_) => {}
-                None => return broken("something was damaged or changed on the way"),
+                Some(&DATA) => {
+                    frame.remove(0);
+                    return Ok(News::Data(frame));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Waits for the next message, when no files are expected.
+    pub fn receive(&mut self, timeout: Duration) -> Result<Message> {
+        match self.next(timeout)? {
+            News::Message(message) => Ok(message),
+            News::Data(_) => broken("it sent a file that nobody asked for"),
+        }
+    }
+
+    /// Whether there's something to receive, or the other side closed the connection. Waits for that only so long.
+    pub fn has_news(&self, wait: Duration) -> Result<bool> {
+        Ok(has_news(&self.stream, wait)?)
+    }
+
+    /// How long the other side may take to receive something.
+    pub fn allow(&self, time: Duration) -> Result<()> {
+        Ok(self.stream.set_write_timeout(Some(time))?)
+    }
+
+    /// Ends the connection so that the last message still arrives. Just closing it could throw that away, if the other
+    /// side is still sending something.
+    pub fn hang_up(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Write);
+        let (since, mut ignored) = (Instant::now(), vec![0; 64 * 1024]);
+        while since.elapsed() < ANSWER_TIMEOUT {
+            match has_news(&self.stream, NEWS_WAIT) {
+                Ok(false) => {}
+                Ok(true) if matches!(self.stream.read(&mut ignored), Ok(1..)) => {}
+                _ => return,
             }
         }
     }
@@ -405,7 +507,19 @@ fn write_frame(stream: &mut TcpStream, data: &[u8]) -> Result<()> {
     let mut frame = Vec::with_capacity(4 + data.len());
     frame.extend_from_slice(&(data.len() as u32).to_le_bytes());
     frame.extend_from_slice(data);
-    Ok(stream.write_all(&frame)?)
+    let (since, patience) = (Instant::now(), stream.write_timeout()?);
+    let mut left = &frame[..];
+    while !left.is_empty() {
+        // The timeout starts again with every part that gets through.
+        if patience.is_some_and(|patience| since.elapsed() >= patience) {
+            return broken("it takes nothing any more");
+        }
+        match stream.write(left)? {
+            0 => return broken("the connection ended"),
+            sent => left = &left[sent..],
+        }
+    }
+    Ok(())
 }
 
 fn read_frame(stream: &mut TcpStream, max: usize, deadline: Option<Instant>, stop: &Stop) -> Result<Vec<u8>> {
@@ -429,7 +543,7 @@ fn read_exact(stream: &mut TcpStream, data: &mut [u8], deadline: Option<Instant>
         if deadline.is_some_and(|deadline| Instant::now() > deadline) {
             return broken("it didn't answer in time");
         }
-        if has_news(stream)? {
+        if has_news(stream, NEWS_WAIT)? {
             match stream.read(&mut data[got..])? {
                 0 => return broken("the connection ended"),
                 more => got += more,

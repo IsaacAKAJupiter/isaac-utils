@@ -14,6 +14,7 @@ hex = "0.4"
 hmac = "0.13"
 if-addrs = "0.15"
 p256 = { version = "0.14", features = ["ecdh", "pkcs8", "getrandom"] }
+sanitize-filename = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
@@ -24,6 +25,7 @@ socket2 = { version = "0.6", features = ["all"] }
 windows = { version = "0.62", features = [
     "Win32_Networking_WinSock",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
     "Win32_System_SystemInformation",
 ] }
 

@@ -5,15 +5,11 @@ mod actions;
 mod cast;
 mod get_selection;
 mod link;
-mod ws;
 
 use arboard::Clipboard;
-use dns_lookup::lookup_addr;
-use futures::future::join_all;
-use ipnet::Ipv4Net;
 use serde_json::json;
 use std::{
-    fs::OpenOptions, io::{BufWriter, Write}, net::{IpAddr, Ipv4Addr, SocketAddr}, path::{Path, PathBuf}, str::FromStr, sync::Mutex
+    fs::OpenOptions, io::{BufWriter, Write}, path::{Path, PathBuf}, sync::Mutex
 };
 use tauri::{
     include_image,
@@ -22,25 +18,11 @@ use tauri::{
     AppHandle, Emitter, Manager, State, Wry,
 };
 use tauri_plugin_global_shortcut::Shortcut;
-use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::Result;
 
 const TRAY_ID: &str = "main";
 
 /// Starts the app without showing its window.
 const HIDDEN_ARG: &str = "--hidden";
-
-async fn scan_port(target: Ipv4Addr, port: u16, timeout: u64) -> (Ipv4Addr, bool) {
-    let timeout = tokio::time::Duration::from_secs(timeout);
-    let socket_address = SocketAddr::new(IpAddr::V4(target), port);
-
-    let result = match tokio::time::timeout(timeout, TcpStream::connect(&socket_address)).await {
-        Ok(Ok(_)) => true,
-        _ => false,
-    };
-
-    return (target, result);
-}
 
 /// What the unix popup should show next. Kept until it asks, as it may still be loading.
 #[derive(Default)]
@@ -87,89 +69,6 @@ fn c_copy(value: String) -> bool {
 fn c_valid_shortcut(shortcut: String) -> bool {
     let result = Shortcut::try_from(shortcut.as_str());
     result.is_ok()
-}
-
-#[tauri::command]
-async fn c_check_ports(size: usize, app: AppHandle) -> serde_json::Value {
-    match netdev::get_default_interface() {
-        Ok(interface) => {
-            if interface.ipv4.is_empty() {
-                return json!({"results": null});
-            }
-
-            println!("Default Interface:");
-            println!("\tIPv4: {:?}", interface.ipv4);
-            println!("\tIP: {:?}", interface.ipv4[0].addr());
-            println!("\tSubnet Mask: {:?}", interface.ipv4[0].netmask());
-            println!("\tPrefix Len: {:?}", interface.ipv4[0].prefix_len());
-
-            match Ipv4Net::new(interface.ipv4[0].addr(), interface.ipv4[0].prefix_len()) {
-                Ok(nw) => {
-                    let hosts: Vec<_> = nw.hosts()
-                        .filter(|host| *host != interface.ipv4[0].addr())
-                        .collect();
-
-                    let entry_count = hosts.len();
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.emit(
-                            "e_p2p_scan",
-                            json!({
-                                "event": "count",
-                                "data": entry_count,
-                            }),
-                        );
-                    }
-
-                    let chunks = hosts.chunks(size);
-                    let mut results: Vec<serde_json::Value> = Vec::new();
-                    for chunk in chunks {
-                        let futures = chunk.iter().map(|&host| scan_port(host, 15446, 1));
-                        let chunk_results = join_all(futures).await;
-
-                        let mut filtered: Vec<_> = chunk_results
-                            .into_iter()
-                            .filter(|(_ip, success)| *success)
-                            .map(|(ip, _success)| json!({ "ip": ip }))
-                            .collect();
-
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.emit(
-                                "e_p2p_scan",
-                                json!({
-                                    "event": "processed",
-                                    "data": chunk.len(),
-                                }),
-                            );
-                        }
-                        
-                        results.append(&mut filtered);
-                    }
-
-                    return json!({ "results": results });
-                }
-                Err(e) => {
-                    println!("NW Error: {}", e);
-                }
-            }
-        }
-        Err(e) => {
-            println!("Error: {}", e);
-        }
-    }
-
-    json!({"results": null})
-}
-
-#[tauri::command]
-async fn c_get_hostname(ip: String) -> String {
-    if let Ok(ipv4) = Ipv4Addr::from_str(ip.as_str()) {
-        return match lookup_addr(&IpAddr::V4(ipv4)) {
-            Ok(hostname) => hostname,
-            Err(_) => "".to_string(),
-        };
-    }
-
-    "".to_string()
 }
 
 #[tauri::command]
@@ -370,8 +269,6 @@ pub fn run() {
             c_unix_to_readable,
             c_copy,
             c_valid_shortcut,
-            c_check_ports,
-            c_get_hostname,
             c_save_file,
         ])
         .setup(move |app| {
@@ -381,17 +278,6 @@ pub fn run() {
             if let Some(action) = action {
                 actions::request(app.handle(), action);
             }
-
-            let handler_clone = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = ws::start(handler_clone.clone()).await {
-                    eprintln!("Websocket server stopped with error: {}", e);
-                    std::process::exit(1);
-                } else {
-                    println!("Websocket server stopped gracefully, closing.");
-                    std::process::exit(2);
-                }
-            });
 
             // Uncomment below to automatically open devtools for the unix popup window.
             // #[cfg(debug_assertions)]

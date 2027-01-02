@@ -1,4 +1,7 @@
 <script lang="ts">
+    import { getCurrentWebview } from '@tauri-apps/api/webview';
+    import { open } from '@tauri-apps/plugin-dialog';
+    import { onMount } from 'svelte';
     import { linkChosen, sendLink, type LinkState } from '../../stores/link';
 
     let { link, text = $bindable() }: { link: LinkState; text: string } =
@@ -6,8 +9,27 @@
 
     let empty = $state(false);
     let confirming = $state<string | null>(null);
+    let dragging = $state(false);
 
     let device = $derived(link.devices.find((d) => d.id === $linkChosen));
+
+    onMount(() => {
+        // The page itself only sees the content of dropped files, and not where they are.
+        const unlisten = getCurrentWebview().onDragDropEvent(({ payload }) => {
+            dragging = payload.type === 'enter' || payload.type === 'over';
+            if (payload.type === 'drop') sendFiles(payload.paths);
+        });
+        return () => unlisten.then((stop) => stop());
+    });
+
+    function sendFiles(paths: string[]) {
+        if (!device?.paired || !paths.length) return;
+        sendLink({ do: 'sendFiles', to: device.id, paths });
+    }
+
+    async function pick(directory: boolean) {
+        sendFiles((await open({ multiple: true, directory })) ?? []);
+    }
 
     function pair() {
         if (!device) return;
@@ -28,7 +50,12 @@
     }
 </script>
 
-<div class="bg-accent rounded-sm p-4">
+<div
+    class="bg-accent rounded-sm p-4 outline-2 -outline-offset-2 {dragging &&
+    device?.paired
+        ? 'outline-primary'
+        : 'outline-transparent'}"
+>
     {#if link.message}
         <p class="mb-4 text-red-400" aria-live="polite">{link.message}</p>
     {/if}
@@ -47,7 +74,7 @@
         <textarea
             id="send-text"
             class="input mt-2"
-            rows="6"
+            rows="5"
             placeholder="Type or paste text"
             aria-describedby="send-text-note"
             bind:value={text}
@@ -60,6 +87,35 @@
             </p>
             <button class="main-btn w-28! shrink-0" onclick={send}>Send</button>
         </div>
+
+        <div class="border-t border-white/25 mt-3 pt-3">
+            <p>
+                {dragging
+                    ? `Let go to send to ${device.name}`
+                    : 'Or drop files and folders here'}
+            </p>
+            <div class="text-sm mt-1 flex flex-wrap gap-4">
+                <button class="underline" onclick={() => pick(false)}>
+                    Choose files
+                </button>
+                <button class="underline" onclick={() => pick(true)}>
+                    Choose folders
+                </button>
+            </div>
+        </div>
+
+        <label class="text-xs flex items-center gap-2 mt-4">
+            <input
+                class="checkbox"
+                type="checkbox"
+                checked={device.alwaysAccept}
+                onchange={(e) => {
+                    const on = e.currentTarget.checked;
+                    if (device) sendLink({ do: 'alwaysAccept', id: device.id, on });
+                }}
+            />
+            Always accept files from {device.name}
+        </label>
 
         <div class="text-xs mt-4 flex flex-wrap gap-4">
             {#if confirming === device.id}

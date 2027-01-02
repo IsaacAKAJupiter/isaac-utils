@@ -22,12 +22,10 @@
     import { sendNotification } from '../../util/notification';
     import { canCast } from '../../util/platform';
     import { checkForAppUpdates } from '../../util/tauri';
-    import { handleP2PReceiveMessage } from '../../util/ws';
 
     let tool = $derived(tools.find((t) => t.id === $currentPage));
     let onResizeUnlisten: UnlistenFn;
     let updateCheckUnlisten: UnlistenFn;
-    let p2pUnlisten: UnlistenFn;
     let actionUnlisten: UnlistenFn;
     let castUnlisten: UnlistenFn;
     let linkUnlisten: UnlistenFn;
@@ -106,14 +104,6 @@
             checkForAppUpdates(true);
         });
 
-        // Listen for p2p event.
-        p2pUnlisten = await listen<{ event: string; data: any }>(
-            'e_p2p',
-            (event) => {
-                handleP2PReceiveMessage(event.payload);
-            }
-        );
-
         // Show the actions in the tray menu, and run the ones asked for from there or the command line.
         trayActionsUnsubscriber = trayActions.subscribe((shown) => {
             invoke('c_set_tray_actions', {
@@ -130,7 +120,6 @@
     onDestroy(() => {
         onResizeUnlisten?.();
         updateCheckUnlisten?.();
-        p2pUnlisten?.();
         actionUnlisten?.();
         castUnlisten?.();
         linkUnlisten?.();
