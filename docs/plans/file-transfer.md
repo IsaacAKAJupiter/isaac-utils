@@ -1,6 +1,6 @@
 # Plan: a new file and text transfer
 
-This replaces the "p2p" page. Nothing is built yet.
+This replaces the "p2p" page. Step 1 is built, the rest isn't.
 
 ## What is wrong today
 
@@ -39,7 +39,7 @@ A new Rust package, `src-tauri/link`, finds devices, pairs them and encrypts the
 
 ### Finding devices
 
-Every device answers to `_isaac-utils._tcp` with its name, its ID and what it can do. Asking works as casting does now. Answering is new for computers. The package `mdns-sd` can do it; if it doesn't answer our way of asking, we write that part ourselves with `simple-dns`, which we already have. A switch hides the computer, for use on other people's Wi-Fi.
+Every device answers to `_isaac-utils._tcp` with its name, its ID and what it can do. Asking works as casting does now. Answering is new for computers. It uses `simple-dns`, which we already have. A switch hides the computer, for use on other people's Wi-Fi.
 
 ### Pairing and encryption
 

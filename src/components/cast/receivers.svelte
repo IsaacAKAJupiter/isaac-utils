@@ -1,5 +1,6 @@
 <script lang="ts">
     import { sendCast, type CastState } from '../../stores/cast';
+    import { parseAddress } from '../../util/address';
     import LearnMore from './learn-more.svelte';
 
     let { cast }: { cast: CastState } = $props();
@@ -24,14 +25,9 @@
 
     function submitAddress(event: SubmitEvent) {
         event.preventDefault();
-        const typed = address.trim();
-        const [, ip, port] =
-            /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(typed) ?? [];
-        addressWrong =
-            !ip ||
-            ip.split('.').some((part) => +part > 255) ||
-            +(port ?? 1) > 65535;
-        if (!addressWrong) start({ id: '', name: typed, address: typed });
+        const typed = parseAddress(address);
+        addressWrong = !typed;
+        if (typed) start({ id: '', name: typed, address: typed });
     }
 </script>
 

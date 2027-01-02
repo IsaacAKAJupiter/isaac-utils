@@ -1,0 +1,189 @@
+//! Two devices on one computer, which pair and send each other text. They only listen on this computer itself, so the
+//! firewall doesn't ask anything.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use link::{Command, Event, Link, Options};
+use serde_json::{Value, json};
+
+struct Device {
+    link: Option<Link>,
+    events: Receiver<Value>,
+    state: Value,
+    folder: PathBuf,
+}
+
+impl Device {
+    fn new(name: &str) -> Device {
+        let unique = format!("link-{name}-{}-{:?}", std::process::id(), std::thread::current().id());
+        let folder = std::env::temp_dir().join(unique.replace(['(', ')'], ""));
+        let mut device = Device { link: None, events: channel().1, state: Value::Null, folder };
+        device.start(name);
+        device
+    }
+
+    fn start(&mut self, name: &str) {
+        self.link = None;
+        let (to, events) = channel();
+        let options = Options {
+            settings: self.folder.join("devices.json"),
+            name: Some(name.into()),
+            listen: "127.0.0.1:0".parse().unwrap(),
+            find: false,
+        };
+        let send = move |event: Event| drop(to.send(serde_json::to_value(event).unwrap()));
+        (self.link, self.events) = (Some(Link::new(options, send).unwrap()), events);
+        let since = Instant::now();
+        while self.link.as_ref().unwrap().port() == 0 {
+            assert!(since.elapsed() < Duration::from_secs(5), "it doesn't listen");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn address(&self) -> String {
+        format!("127.0.0.1:{}", self.link.as_ref().unwrap().port())
+    }
+
+    fn tell(&self, command: Value) {
+        self.link.as_ref().unwrap().obey(serde_json::from_value::<Command>(command).unwrap());
+    }
+
+    /// Waits for an event that `wanted` takes.
+    fn wait<T>(&mut self, what: &str, mut wanted: impl FnMut(&Value) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            let event = self.events.recv_timeout(left).unwrap_or_else(|_| panic!("no {what}, state {}", self.state));
+            if event["event"] == "state" {
+                self.state = event["state"].clone();
+            }
+            if let Some(result) = wanted(&event) {
+                return result;
+            }
+        }
+    }
+
+    fn pin(&mut self) -> String {
+        self.wait("PIN", |e| Some(e["state"]["pairing"]["pin"].as_str()?.into()))
+    }
+
+    fn asks_for_pin(&mut self, wrong: bool) {
+        self.wait("question for a PIN", |e| {
+            let pairing = &e["state"]["pairing"];
+            (pairing["step"] == "typing" && pairing["wrong"] == wrong).then_some(())
+        });
+    }
+
+    fn message(&mut self) -> String {
+        self.wait("message", |e| {
+            let text = e["state"]["message"].as_str().filter(|m| !m.is_empty())?;
+            e["state"]["pairing"].is_null().then(|| text.into())
+        })
+    }
+
+    fn pair_with(&mut self, other: &mut Device) -> String {
+        self.tell(json!({"do": "pair", "id": "", "name": "typed", "address": other.address()}));
+        let pin = other.pin();
+        self.asks_for_pin(false);
+        self.tell(json!({"do": "pin", "pin": pin}));
+        self.wait("pairing", |e| (e["event"] == "paired").then(|| e["id"].as_str().unwrap().into()))
+    }
+
+    fn send(&mut self, to: &str, text: &str) -> Value {
+        self.tell(json!({"do": "sendText", "to": to, "text": text}));
+        self.wait("result", |e| (e["event"] == "item" && e["item"]["status"] != "sending").then(|| e["item"].clone()))
+    }
+
+    fn receive(&mut self) -> Value {
+        self.wait("text", |e| (e["item"]["incoming"] == true).then(|| e["item"].clone()))
+    }
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        self.link = None;
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn pairs_once_and_sends_both_ways() {
+    let (mut a, mut b) = (Device::new("Alpha"), Device::new("Beta"));
+    let b_id = a.pair_with(&mut b);
+    let sent = a.send(&b_id, "Hello, Zoë\n🎉");
+    assert_eq!((&sent["status"], &sent["name"]), (&json!("done"), &json!("Beta")));
+    let got = b.receive();
+    assert_eq!((&got["text"], &got["name"]), (&json!("Hello, Zoë\n🎉"), &json!("Alpha")));
+
+    // The one that showed the PIN knows where the other is, without ever finding it.
+    let a_id = got["device"].as_str().unwrap().to_owned();
+    assert_eq!(b.send(&a_id, "And back")["status"], "done");
+    assert_eq!(a.receive()["text"], "And back");
+
+    // Still paired after a restart. The port is another one then, so it says where it is by sending something.
+    a.start("Alpha");
+    b.start("Beta");
+    assert_eq!(a.send(&b_id, "Gone")["reason"], "Beta can't be reached.");
+    a.tell(json!({"do": "pair", "id": b_id, "name": "Beta", "address": b.address()}));
+    a.wait("recognition", |e| (e["event"] == "paired").then_some(()));
+    assert_eq!(a.send(&b_id, "x".repeat(900_000).as_str())["status"], "done");
+    assert_eq!(b.receive()["text"].as_str().unwrap().len(), 900_000);
+    assert_eq!(a.send(&b_id, "x".repeat(1_000_001).as_str())["status"], "failed");
+
+    // Forgetting on one side is enough.
+    b.tell(json!({"do": "forget", "id": a_id}));
+    let refused = a.send(&b_id, "Hello?");
+    assert_eq!(refused["reason"], "Beta isn't paired with this device any more. Pair them again.");
+    assert_eq!(a.pair_with(&mut b), b_id);
+    assert_eq!(a.send(&b_id, "Again")["status"], "done");
+}
+
+#[test]
+fn a_wrong_pin_gets_a_new_one() {
+    let (mut a, mut b) = (Device::new("Alpha"), Device::new("Beta"));
+    a.tell(json!({"do": "pair", "id": "", "name": "typed", "address": b.address()}));
+    let first = b.pin();
+    a.asks_for_pin(false);
+    let wrong = if first == "000000" { "000001" } else { "000000" };
+    a.tell(json!({"do": "pin", "pin": wrong}));
+    let second = b.wait("new PIN", |e| {
+        let pin = e["state"]["pairing"]["pin"].as_str()?;
+        (pin != first).then(|| pin.to_owned())
+    });
+    a.asks_for_pin(true);
+    a.tell(json!({"do": "pin", "pin": second}));
+    a.wait("pairing", |e| (e["event"] == "paired").then_some(()));
+}
+
+#[test]
+fn either_side_can_cancel() {
+    let (mut a, mut b) = (Device::new("Alpha"), Device::new("Beta"));
+    let pair = |b: &Device| json!({"do": "pair", "id": "", "name": "typed", "address": b.address()});
+    a.tell(pair(&b));
+    b.pin();
+    a.asks_for_pin(false);
+    a.tell(json!({"do": "cancelPairing"}));
+    b.wait("end of pairing", |e| (e["event"] == "state" && e["state"]["pairing"].is_null()).then_some(()));
+
+    a.tell(pair(&b));
+    b.pin();
+    a.asks_for_pin(false);
+    b.tell(json!({"do": "cancelPairing"}));
+    assert_eq!(a.message(), "The other device cancelled the pairing.");
+    // It isn't asked again right away.
+    a.tell(pair(&b));
+    assert_eq!(a.message(), "Beta doesn't accept new devices right now.");
+}
+
+#[test]
+fn a_hidden_device_only_talks_to_paired_ones() {
+    let (mut a, mut b) = (Device::new("Alpha"), Device::new("Beta"));
+    let b_id = a.pair_with(&mut b);
+    b.tell(json!({"do": "visible", "on": false}));
+    assert_eq!(a.send(&b_id, "Still works")["status"], "done");
+    let mut c = Device::new("Gamma");
+    c.tell(json!({"do": "pair", "id": "", "name": "typed", "address": b.address()}));
+    assert_eq!(c.message(), "Beta doesn't accept new devices right now.");
+}
