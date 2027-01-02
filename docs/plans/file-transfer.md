@@ -24,6 +24,7 @@ It is called **Send**. Devices are on the left, the chosen one is on the right.
 - **Devices** appear by themselves, with their names. Paired ones stay listed when they're away. "Type an address instead" stays as a backup.
 - **Sending:** pick a device, then drop files or folders anywhere on the right, choose them with a button, or paste text.
 - **Transfers** are listed below, in both directions, each with its progress, and Cancel, Try again or Show in folder.
+- **Receiving:** text and pictures from paired devices arrive right away. Files ask first, unless you turned on "always accept" for that device. They go to Downloads, or another folder that you pick.
 - **A new device** first asks for the PIN that the other one shows.
 
 The tabs, the contacts list and the scan go away.
@@ -87,6 +88,7 @@ It keeps aiming at Android 16 for now. Aiming at Android 17 adds a question abou
 ### Sharing
 
 - **Phone to computer:** Share, then Isaac Utils, then pick the computer.
+- **Photos** are sent as they are, with their details such as the location. A switch leaves the details out. If that isn't possible for a kind of photo, the app says so before sending.
 - **Computer to phone:** arrives when the app is open. Otherwise it waits on the computer until you open it.
 
 ### A picture straight to the computer
@@ -96,6 +98,8 @@ It keeps aiming at Android 16 for now. Aiming at Android 17 adds a question abou
 3. Take the picture. It is on the computer's clipboard a moment later. The camera stays open for the next one.
 
 We use our own camera screen, as some camera apps also save to the gallery. Our pictures never have a location in them.
+
+Pictures are shrunk to 2560 pixels on the long side, which is quick and still readable. A setting changes that number or turns it off.
 
 **Several computers:** it uses the last one. Tap its name to switch.
 
@@ -126,20 +130,9 @@ Each one works by itself and gets its own pull request.
 1. **Devices and text.** Computers find each other by name, pair with a PIN and send text. The old page stays next to it. *Test: two computers, Windows and Fedora, both ways, also with a wrong PIN and with a typed address.*
 2. **Files and folders.** Several at once, with the checksum and honest errors. The old page, its port, the scan and the `test-p2p-client` files go. *Test: a big file, an empty one, a folder, a full disk, and pulling the cable.*
 3. **Carry on after a break.** Transfers resume, also after restarting the app, and wait for a device that is away. *Test: turn off the Wi-Fi halfway, then close the app halfway.*
-4. **The phone app's new ID.** Casting moves to the shared pairing and the safer PIN, on the computer, phone and TV together. *Test: pair once, then cast screen and sound to both.*
+4. **The phone app's new ID.** Casting moves to the shared pairing and the safer PIN, on the computer, phone and TV together. The separate Windows app, Isaac's Simple Screencast, stops working with them. *Test: pair once, then cast screen and sound to both.*
 5. **Share with the phone,** in both directions. *Test: a photo, a big video and a link.*
-6. **Pictures to the clipboard.** Starts with a tiny test on GNOME and KDE of what the clipboard allows. *Test: paste into Claude, Gemini and an email.*
+6. **Pictures to the clipboard.** Starts with a tiny test of what the clipboard allows, on KDE first, as that is the main desktop, then on GNOME. *Test: paste into Claude, Gemini and an email.*
 7. **The computer asks for a picture.** Only if you still want it by then.
 
 Most of it can be tested without a screen, with two stand-in devices on one computer. New packages must be at least 7 days old.
-
-## Questions for you
-
-The first answer is what I'd do.
-
-1. **Without asking first?** Text and pictures from paired devices arrive right away, files ask. Each device gets a switch to always accept its files. Or should files from paired devices never ask?
-2. **Where do files go?** Straight into Downloads, and you can change it. Or ask every time?
-3. **How big are the pictures?** Shrunk to 2560 pixels on the long side, which is quick and still readable, with a switch for full size. Or always full size?
-4. **Location in photos you share?** Removed, with a switch to keep it. For kinds of photos where that isn't possible, it says so first. Or always leave photos as they are?
-5. **The separate Windows app, Isaac's Simple Screencast:** can it stop working with the phone and TV after step 4? Keeping it means keeping the old pairing too.
-6. **Is your Fedora desktop GNOME or KDE?** That decides which one gets tested most.
