@@ -1,6 +1,7 @@
 //! Keeps this device findable and reachable, and does what the user asks.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::{ErrorKind, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering::SeqCst};
@@ -10,13 +11,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::connection::{Connection, DEFAULT_PORT, Error, Hello, Listed, Message, clean_name, shorten};
+use crate::connection::{Connection, DEFAULT_PORT, Error, Hello, Message, clean_name, shorten};
 use crate::discovery::{self, Answer, Found, discover, networks};
-use crate::files::{Listing, describe, top_name};
+use crate::files::{About, Inbox, Listing, Offer, describe, top_name};
 use crate::pairing::random;
 use crate::stop::Stop;
 use crate::store::Store;
-use crate::system::{computer_name, free_space};
+use crate::system::{computer_name, create_private, free_space, lock, unlock};
 use crate::transfer::{self, PATIENCE, Trouble};
 
 const SEARCH_EVERY: Duration = Duration::from_secs(5);
@@ -31,6 +32,10 @@ const PAIRING_REST: Duration = Duration::from_secs(30);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 16;
+
+/// How long to wait before looking again for a device that is away. It gets longer each time.
+const RETRY_FIRST: Duration = Duration::from_secs(2);
+const RETRY_LAST: Duration = Duration::from_secs(30);
 
 const MAX_TEXT: usize = 1_000_000;
 const MAX_ITEMS: usize = 200;
@@ -178,7 +183,7 @@ pub struct Item {
     paths: Vec<PathBuf>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Content {
     Text {
@@ -208,6 +213,8 @@ pub enum Status {
     /// This user has to accept it.
     Asking,
     Moving,
+    /// It carries on once the other device is back.
+    Paused,
     /// Arrived, at whichever side it was for.
     Done,
     Failed { reason: String },
@@ -241,6 +248,17 @@ impl Options {
     }
 }
 
+/// Something to send that hasn't arrived yet, as it's kept for after a restart.
+#[derive(Clone, Serialize, Deserialize)]
+struct Unsent {
+    id: String,
+    device: String,
+    name: String,
+    at: u64,
+    content: Content,
+    paths: Vec<PathBuf>,
+}
+
 /// Something that is being sent or received.
 #[derive(Default)]
 struct Transfer {
@@ -272,6 +290,9 @@ struct Shared {
     seen: Mutex<HashMap<String, (Found, Instant)>>,
     /// Changes are sent while this is locked, so that they arrive in order.
     items: Mutex<VecDeque<Item>>,
+    unsent: Mutex<Vec<Unsent>>,
+    /// When each device last showed up.
+    back: Mutex<HashMap<String, Instant>>,
     /// By the ID of the item.
     transfers: Mutex<HashMap<String, Transfer>>,
     looking: AtomicBool,
@@ -306,6 +327,8 @@ impl Link {
             seen: Mutex::default(),
             items: Mutex::default(),
             transfers: Mutex::default(),
+            unsent: Mutex::default(),
+            back: Mutex::default(),
             looking: AtomicBool::new(false),
             pairing_rests_until: Mutex::default(),
             incoming: AtomicUsize::new(0),
@@ -315,6 +338,7 @@ impl Link {
             quit: Stop::default(),
             on_event: Box::new(on_event),
         });
+        shared.restore();
         let (look, looks) = channel();
         let its = shared.clone();
         std::thread::spawn(move || its.listen());
@@ -383,7 +407,11 @@ impl Link {
                 if let Some(transfer) = shared.transfers.lock().unwrap().get(&id) {
                     transfer.stop.stop();
                 }
+                let waits = shared.items.lock().unwrap().iter().any(|i| i.id == id && i.status == Status::Paused);
                 shared.settle(&id, Status::Cancelled, None);
+                if waits && let Some(notes) = shared.notes(&id) {
+                    Inbox::forget(&notes);
+                }
             }
             Command::Again { id } => {
                 let mut items = shared.items.lock().unwrap();
@@ -483,6 +511,9 @@ impl Shared {
             return;
         }
         let old = self.seen.lock().unwrap().insert(found.id.clone(), (found.clone(), Instant::now()));
+        if old.as_ref().is_none_or(|(old, at)| *old != found || at.elapsed() > FORGET_AFTER) {
+            self.is_back(&found.id);
+        }
         if old.is_none_or(|(old, _)| old != found) {
             self.send_state();
         }
@@ -588,6 +619,7 @@ impl Shared {
         }
         drop(slot);
         self.send_state();
+        self.is_back(&id);
         // Until the other side hangs up, or says nothing for a while.
         while let Ok(message) = c.receive(IDLE_TIMEOUT) {
             match message {
@@ -596,7 +628,7 @@ impl Shared {
                     c.send(&Message::Received { id: item })?;
                 }
                 Message::Files { id: item, files, folders } => {
-                    if !self.got_files(&mut c, &item, &files, &folders, stop) {
+                    if !self.got_files(&mut c, &item, &Offer { files, folders }, stop) {
                         return Ok(());
                     }
                 }
@@ -663,6 +695,7 @@ impl Shared {
         self.view.lock().unwrap().message = message;
         drop(slot);
         if let Ok(id) = result {
+            self.is_back(&id);
             (self.on_event)(Event::Paired { id });
         }
     }
@@ -741,19 +774,137 @@ impl Shared {
             return self.add(item);
         }
         self.add(item.clone());
+        self.work(item);
+    }
+
+    /// Sends an item, however long it takes until the device is there.
+    fn work(self: &Arc<Self>, item: Item) {
         self.run(move |shared, stop| {
             shared.transfers.lock().unwrap().insert(item.id.clone(), Transfer { stop: stop.clone(), accepted: true });
             // The user may have been faster.
             if shared.items.lock().unwrap().iter().any(|i| i.id == item.id && i.status.is_final()) {
                 stop.stop();
             }
-            let result = match &item.content {
-                Content::Text { text } => shared.send_text(&item, text, &stop),
-                Content::Files { .. } => shared.send_files(&item, &stop),
+            let Item { id, device, name, at, content, paths, .. } = item.clone();
+            shared.keep_unsent(|all| {
+                if all.iter().all(|u| u.id != id) {
+                    all.push(Unsent { id, device, name, at, content, paths });
+                }
+            });
+            let mut pause = RETRY_FIRST;
+            let result = loop {
+                let since = Instant::now();
+                let result = match &item.content {
+                    Content::Text { text } => shared.send_text(&item, text, &stop),
+                    Content::Files { .. } => shared.send_files(&item, &stop),
+                };
+                match &result {
+                    Err(Trouble::Connection(Error::Broken(text))) if !stop.is_stopped() => {
+                        eprintln!("link: could not send, and will try again: {text}");
+                    }
+                    _ => break result,
+                }
+                shared.change(&item.id, |i| i.status = Status::Paused);
+                if since.elapsed() > RETRY_LAST {
+                    pause = RETRY_FIRST;
+                }
+                shared.wait_for(&item.device, since, pause, &stop);
+                pause = (pause * 2).min(RETRY_LAST);
             };
             shared.transfers.lock().unwrap().remove(&item.id);
+            if result.is_err() && shared.quit.is_stopped() {
+                return; // It carries on after the next start.
+            }
+            shared.keep_unsent(|all| all.retain(|u| u.id != item.id));
             shared.settle(&item.id, result.map_or_else(|why| why_not(why, &item.name), |()| Status::Done), None);
         });
+    }
+
+    fn is_back(&self, device: &str) {
+        self.back.lock().unwrap().insert(device.into(), Instant::now());
+    }
+
+    /// Waits for `how_long`, or until the device shows up.
+    fn wait_for(&self, device: &str, since: Instant, how_long: Duration, stop: &Stop) {
+        let begin = Instant::now();
+        while begin.elapsed() < how_long && !stop.wait(Duration::from_millis(500)) {
+            if self.back.lock().unwrap().get(device).is_some_and(|at| *at > since) {
+                return;
+            }
+        }
+    }
+
+    // What outlasts a restart
+
+    fn unsent_file(&self) -> PathBuf {
+        self.options.settings.with_file_name("unsent.json")
+    }
+
+    /// Where the notes about a received item are, if it can have any.
+    fn notes(&self, id: &str) -> Option<PathBuf> {
+        let (device, sent) = id.split_once(':')?;
+        let is_safe = |s: &str| (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit());
+        let folder = self.options.settings.with_file_name("receiving");
+        (is_safe(device) && is_safe(sent)).then(|| folder.join(format!("{device}-{sent}.log")))
+    }
+
+    fn keep_unsent(&self, edit: impl FnOnce(&mut Vec<Unsent>)) {
+        let mut all = self.unsent.lock().unwrap();
+        edit(&mut all);
+        let path = self.unsent_file();
+        let new = path.with_extension("json.new");
+        let write = || {
+            let data = lock(&serde_json::to_vec(&*all)?)?;
+            let mut file = create_private(&new)?;
+            file.write_all(&data)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&new, &path)
+        };
+        if let Err(e) = write() {
+            eprintln!("link: could not keep what is still to send: {e}");
+        }
+    }
+
+    /// Shows what was going on before a restart, and carries on with it.
+    fn restore(self: &Arc<Self>) {
+        let folder = self.options.settings.with_file_name("receiving");
+        for entry in folder.read_dir().into_iter().flatten().flatten() {
+            let (path, name) = (entry.path(), entry.file_name());
+            let id = name.to_str().and_then(|n| n.strip_suffix(".log")).map(|n| n.replacen('-', ":", 1));
+            let Some(id) = id.filter(|id| self.notes(id).is_some_and(|p| p == path)) else { continue };
+            match Inbox::look(&path) {
+                Ok((About { name, at }, offer, had)) => {
+                    let mut content = describe_offer(&offer);
+                    if let Content::Files { done, .. } = &mut content {
+                        *done = had;
+                    }
+                    let device = id.split(':').next().unwrap_or_default().into();
+                    let status = Status::Paused;
+                    self.add(Item { id, device, name, incoming: true, at, content, status, paths: Vec::new() });
+                }
+                Err(e) => {
+                    eprintln!("link: could not carry on with something received: {e}");
+                    Inbox::forget(&path);
+                }
+            }
+        }
+        let unsent = match std::fs::read(self.unsent_file()) {
+            Ok(data) => unlock(&data).and_then(|data| Ok(serde_json::from_slice::<Vec<Unsent>>(&data)?)),
+            Err(e) if e.kind() == ErrorKind::NotFound => return,
+            Err(e) => Err(e),
+        };
+        let unsent = unsent.unwrap_or_else(|e| {
+            eprintln!("link: could not read what was still to send: {e}");
+            Vec::new()
+        });
+        *self.unsent.lock().unwrap() = unsent.clone();
+        for Unsent { id, device, name, at, content, paths } in unsent {
+            let item = Item { id, device, name, incoming: false, at, content, status: Status::Paused, paths };
+            self.add(item.clone());
+            self.work(item);
+        }
+        self.items.lock().unwrap().make_contiguous().sort_by_key(|i| i.at);
     }
 
     fn send_text(&self, item: &Item, text: &str, stop: &Stop) -> Result<(), Trouble> {
@@ -770,12 +921,13 @@ impl Shared {
     }
 
     fn send_files(&self, item: &Item, stop: &Stop) -> Result<(), Trouble> {
+        // Again each time, as something may have changed since.
         let listing =
             Listing::new(&item.paths, &|| !stop.is_stopped()).map_err(|why| Trouble::Here(why, String::new()))?;
         let (count, total) = (listing.files.len(), listing.size());
         self.change(&item.id, |i| {
-            if let Content::Files { files, size, done, .. } = &mut i.content {
-                (*files, *size, *done) = (count, total, 0);
+            if let Content::Files { files, size, .. } = &mut i.content {
+                (*files, *size) = (count, total);
             }
         });
         let mut c = self.reach(item, "files", stop)?;
@@ -784,9 +936,14 @@ impl Shared {
         let mut progress = self.progress(&item.id);
         let result = transfer::send(&mut c, &item.id, &listing, &self.name, stop, &mut progress);
         if let Err(why) = &result {
-            transfer::end(&mut c, &item.id, why, &self.name, stop);
+            transfer::end(&mut c, &item.id, why, &self.name, self.is_cancelled(stop));
         }
         result
+    }
+
+    /// Whether the user stopped it, and not just the app.
+    fn is_cancelled(&self, stop: &Stop) -> bool {
+        stop.is_stopped() && !self.quit.is_stopped()
     }
 
     /// Takes how many bytes were moved, and tells the user now and then. The first time, it has just begun.
@@ -820,48 +977,71 @@ impl Shared {
     }
 
     /// Returns whether the connection can still be used.
-    fn got_files(&self, c: &mut Connection, sent_id: &str, files: &[Listed], folders: &[String], stop: &Stop) -> bool {
+    fn got_files(&self, c: &mut Connection, sent_id: &str, offer: &Offer, stop: &Stop) -> bool {
         let (device, name) = (c.peer.id.clone(), c.peer.name.clone());
         let id = format!("{device}:{sent_id}");
-        let size = files.iter().try_fold(0u64, |all, f| all.checked_add(f.size)).unwrap_or(u64::MAX);
-        // In the order in which they were sent.
-        let mut tops: Vec<&str> = Vec::new();
-        let mut known = HashSet::new();
-        for path in folders.iter().chain(files.iter().map(|f| &f.path)) {
-            let top = path.split('/').next().unwrap_or_default();
-            if known.insert(top) {
-                tops.push(top);
+        let Some(notes) = self.notes(&id) else { return false };
+        // It's the same one again if the connection broke.
+        let before = self.items.lock().unwrap().iter().find(|i| i.id == id).map(|i| (i.status.clone(), i.at));
+        match &before {
+            Some((Status::Done, _)) => return c.send(&Message::Received { id: sent_id.into() }).is_ok(),
+            Some((Status::Cancelled, _)) => {
+                let why = Trouble::Here(String::new(), String::new());
+                transfer::end(c, sent_id, &why, &self.name, true);
+                return false;
             }
+            _ => {}
         }
-        let content = Content::Files {
-            names: tops.iter().take(MAX_NAMES).map(|n| clean_name(n)).collect(),
-            chosen: tops.len(),
-            files: files.len(),
-            size,
-            done: 0,
-            saved: None,
-        };
         let accepted = self.store.get(|s| s.devices.get(&device).is_some_and(|d| d.always_accept));
         {
             let mut transfers = self.transfers.lock().unwrap();
+            // The old connection may not have noticed yet that it's broken. The sender tries again in a moment.
             if transfers.contains_key(&id) {
                 return false;
             }
             transfers.insert(id.clone(), Transfer { stop: stop.clone(), accepted });
         }
-        let status = if accepted { Status::Starting } else { Status::Asking };
-        let at = now();
+        let resumed = if notes.exists() {
+            Inbox::resume(&notes, offer).inspect_err(|e| eprintln!("link: starting over: {e}")).ok()
+        } else {
+            None
+        };
+        let status = if accepted || resumed.is_some() { Status::Starting } else { Status::Asking };
+        let mut content = describe_offer(offer);
+        if let (Content::Files { done, .. }, Some(inbox)) = (&mut content, &resumed) {
+            *done = inbox.already(offer);
+        }
+        let at = before.map_or_else(now, |(_, at)| at);
         let item =
             Item { id: id.clone(), device, name: name.clone(), incoming: true, at, content, status, paths: Vec::new() };
         self.add(item);
-        let result = self.take_files(c, &id, sent_id, files, folders, size, stop);
+        let mut inbox = resumed;
+        let result = self.take_files(c, &id, sent_id, offer, &mut inbox, About { name: name.clone(), at }, stop);
+        let cancelled = self.is_cancelled(stop);
         if let Err(why) = &result {
-            transfer::end(c, sent_id, why, &self.name, stop);
+            transfer::end(c, sent_id, why, &self.name, cancelled);
         }
+        let goes_on = matches!(&result, Err(Trouble::Connection(Error::Broken(_))))
+            && !cancelled
+            && inbox.as_mut().is_some_and(Inbox::keep);
+        let saved = inbox.as_mut().and_then(|i| i.saved.first().cloned());
+        drop(inbox);
         self.transfers.lock().unwrap().remove(&id);
+        match &result {
+            Err(Trouble::Connection(Error::Broken(text))) if goes_on => {
+                eprintln!("link: waiting to carry on receiving: {text}");
+                self.change(&id, |i| i.status = Status::Paused);
+            }
+            _ => {}
+        }
         let worked = result.is_ok();
         match result {
-            Ok(saved) => self.settle(&id, Status::Done, saved.into_iter().next()),
+            Ok(()) => {
+                self.settle(&id, Status::Done, saved);
+                // Only now, as this is when the sender forgets about it.
+                return c.send(&Message::Received { id: sent_id.into() }).is_ok();
+            }
+            Err(_) if goes_on => {}
             Err(why) => self.settle(&id, why_not(why, &name), None),
         }
         worked
@@ -873,14 +1053,36 @@ impl Shared {
         c: &mut Connection,
         id: &str,
         sent_id: &str,
-        files: &[Listed],
-        folders: &[String],
-        size: u64,
+        offer: &Offer,
+        inbox: &mut Option<Inbox>,
+        about: About,
         stop: &Stop,
-    ) -> Result<Vec<PathBuf>, Trouble> {
+    ) -> Result<(), Trouble> {
         c.allow(PATIENCE)?;
-        let accepted = || self.transfers.lock().unwrap().get(id).is_some_and(|t| t.accepted).then_some(());
+        let resumes = inbox.is_some();
+        let accepted = || {
+            let accepted = self.transfers.lock().unwrap().get(id).is_some_and(|t| t.accepted);
+            (accepted || resumes).then_some(())
+        };
         transfer::wait(c, stop, accepted, |_| None)?;
+        let inbox = match inbox {
+            Some(inbox) => inbox,
+            None => {
+                let folder = self.ready_folder(offer.size())?;
+                let notes = self.notes(id).unwrap_or_default();
+                let new = Inbox::new(&folder, offer, about, &notes).map_err(|e| {
+                    let why = describe(&e);
+                    let there = format!("{} could not save it: {why}", self.name);
+                    Trouble::Here(format!("Could not save it: {why}"), there)
+                })?;
+                inbox.insert(new)
+            }
+        };
+        transfer::receive(c, sent_id, offer, inbox, &self.name, stop, self.progress(id))
+    }
+
+    /// The folder for received files, with enough space for them.
+    fn ready_folder(&self, size: u64) -> Result<PathBuf, Trouble> {
         let (folder, picked) = self.folder();
         // A chosen one that is gone may be on a disk that isn't plugged in. Making it again would hide that.
         let ready = if picked { folder.read_dir().map(drop) } else { std::fs::create_dir_all(&folder) };
@@ -892,20 +1094,12 @@ impl Shared {
             let there = format!("{} doesn't have enough free space.", self.name);
             return Err(Trouble::Here(format!("There isn't enough free space in {}.", folder.display()), there));
         }
-        let mut progress = self.progress(id);
-        progress(0);
-        transfer::receive(c, sent_id, (files, folders), &folder, &self.name, progress)
+        Ok(folder)
     }
 
     /// Connects to a paired device, wherever it is now.
     fn reach(&self, item: &Item, to_take: &str, stop: &Stop) -> Result<Connection, Trouble> {
-        let c = self.connect(&item.device, &item.name, stop).map_err(|e| match e {
-            Error::Broken(text) if !stop.is_stopped() => {
-                eprintln!("link: could not connect: {text}");
-                Error::Rejected(format!("{} can't be reached.", item.name))
-            }
-            e => e,
-        })?;
+        let c = self.connect(&item.device, &item.name, stop)?;
         if !c.peer.can.iter().any(|can| can == to_take) {
             return Err(Error::Rejected(format!("{} can't receive {to_take}.", item.name)).into());
         }
@@ -1040,6 +1234,18 @@ impl Drop for Slot {
     fn drop(&mut self) {
         self.0.edit(|v| v.pairing = None);
     }
+}
+
+/// What the user sees of it.
+fn describe_offer(offer: &Offer) -> Content {
+    let (mut names, mut known) = (Vec::new(), HashSet::new());
+    for path in offer.folders.iter().chain(offer.files.iter().map(|f| &f.path)) {
+        let top = path.split('/').next().unwrap_or_default();
+        if known.insert(top) && names.len() < MAX_NAMES {
+            names.push(clean_name(top));
+        }
+    }
+    Content::Files { names, chosen: known.len(), files: offer.files.len(), size: offer.size(), done: 0, saved: None }
 }
 
 fn why_not(why: Trouble, name: &str) -> Status {

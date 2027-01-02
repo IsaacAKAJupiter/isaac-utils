@@ -186,9 +186,12 @@ fn pairs_once_and_sends_both_ways() {
     // Still paired after a restart. The port is another one then, so it says where it is by sending something.
     a.start("Alpha");
     b.start("Beta");
-    assert_eq!(a.send(&b_id, "Gone")["reason"], "Beta can't be reached.");
+    a.tell(json!({"do": "sendText", "to": b_id, "text": "Whenever you are back"}));
+    a.item("paused");
     a.tell(json!({"do": "pair", "id": b_id, "name": "Beta", "address": b.address()}));
     a.wait("recognition", |e| (e["event"] == "paired").then_some(()));
+    assert_eq!(a.end()["status"], "done");
+    assert_eq!(b.receive()["text"], "Whenever you are back");
     assert_eq!(a.send(&b_id, "x".repeat(900_000).as_str())["status"], "done");
     assert_eq!(b.receive()["text"].as_str().unwrap().len(), 900_000);
     assert_eq!(a.send(&b_id, "x".repeat(1_000_001).as_str())["status"], "failed");
@@ -329,22 +332,67 @@ fn either_side_can_stop_files() {
     assert!(b.downloads().is_empty());
 }
 
-#[test]
-fn a_broken_connection_is_noticed() {
+/// Two paired devices, and something in between that breaks the connection halfway.
+fn broken_halfway(data: &[u8]) -> (Device, Device, String, Value) {
     let (mut a, mut b) = (Device::new("Alpha"), Device::new("Beta"));
     let b_id = a.pair_with(&mut b);
-    b.tell(json!({"do": "visible", "on": true}));
-    let between = b.breaks_after(1_000_000);
+    let between = b.breaks_after(3_000_000);
     let pairings = a.folder.join("devices.json");
-    // Goes through something that breaks from now on.
     a.link = None;
     let saved = std::fs::read_to_string(&pairings).unwrap().replace(&b.address(), &between);
     std::fs::write(&pairings, saved).unwrap();
     a.start("Alpha");
-    a.send_files(&b_id, &[a.file("big.bin", &vec![7; 5_000_000])]);
+    a.send_files(&b_id, &[a.file("first.txt", b"1"), a.file("big.bin", data)]);
     let asked = b.item("asking");
     b.tell(json!({"do": "accept", "id": asked["id"]}));
-    assert_eq!(a.end()["reason"], "The connection to Beta was lost.");
-    assert_eq!(b.end()["reason"], "The connection to Alpha was lost.");
-    assert!(b.downloads().is_empty());
+    a.item("moving");
+    a.item("paused");
+    b.item("paused");
+    assert_eq!(b.downloads(), ["big.bin.part", "first.txt"]);
+    (a, b, b_id, asked["id"].clone())
+}
+
+#[test]
+fn carries_on_after_a_break_and_a_restart() {
+    let big: Vec<u8> = (0..5_000_000u32).map(|n| (n.wrapping_mul(n) >> 7) as u8).collect();
+    let (mut a, mut b, b_id, _) = broken_halfway(&big);
+    a.start("Alpha");
+    b.start("Beta");
+    for device in [&mut a, &mut b] {
+        device.tell(json!({"do": "state"}));
+        let items = device.wait("items", |e| e["items"].as_array().cloned());
+        assert_eq!((items.len(), &items[0]["status"]), (1, &json!("paused")));
+    }
+    a.tell(json!({"do": "pair", "id": b_id, "name": "Beta", "address": b.address()}));
+    // Without asking again, and without sending everything again.
+    let first = b.wait("progress", |e| (e["event"] == "progress").then(|| e["done"].as_u64().unwrap()));
+    assert!(first > 1_000_000, "{first}");
+    assert_eq!(a.end()["status"], "done");
+    assert_eq!(b.end()["status"], "done");
+    assert!(b.got("big.bin") == big);
+    assert_eq!(b.downloads(), ["big.bin", "first.txt"]);
+    assert_eq!(b.folder.join("receiving").read_dir().unwrap().count(), 0);
+
+    // Nothing is left to do after another restart.
+    a.start("Alpha");
+    a.tell(json!({"do": "state"}));
+    assert_eq!(a.wait("items", |e| e["items"].as_array().cloned()), Vec::<Value>::new());
+}
+
+#[test]
+fn can_be_cancelled_while_waiting() {
+    let (mut a, mut b, b_id, id) = broken_halfway(&[7; 5_000_000]);
+    b.tell(json!({"do": "cancel", "id": id}));
+    assert_eq!(b.end()["status"], "cancelled");
+    assert_eq!(b.downloads(), ["first.txt"]);
+    a.tell(json!({"do": "pair", "id": b_id, "name": "Beta", "address": b.address()}));
+    assert_eq!(a.end()["reason"], "Beta cancelled it.");
+
+    // Their folders are the same as those of the next two.
+    drop((a, b));
+    let (mut a, _b, ..) = broken_halfway(&[7; 5_000_000]);
+    a.tell(json!({"do": "state"}));
+    let id = a.wait("items", |e| Some(e["items"][0]["id"].as_str()?.to_owned()));
+    a.tell(json!({"do": "cancel", "id": id}));
+    assert_eq!(a.end()["status"], "cancelled");
 }
