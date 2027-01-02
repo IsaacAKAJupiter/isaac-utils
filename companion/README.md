@@ -51,6 +51,12 @@ If the connection breaks, it carries on where it was. The phone gives up sending
 
 Photos are sent as they are, with details such as the place. **Leave out photo details** removes them from JPEG and PNG photos. For other kinds, such as HEIC, and for videos, that isn't possible, and the app says so before you send.
 
+### A picture on the computer's clipboard
+
+Tap **Picture to a computer** in the app, or its Quick Settings button, which you can add by editing Quick Settings. The camera opens with the computer's name at the top. Tap the name to switch to another one. Each picture goes straight to that computer's clipboard, ready to paste.
+
+Pictures are made smaller, to 2560 pixels on the long side, which you can change under the button. They have no location in them and never go to the gallery. If the computer is away, a picture waits in the app until it's back. The computer keeps them for a day, in its list on the Send page.
+
 ### Casting without opening the app
 
 To cast without opening the app, tap **Add a button to Quick Settings** in it (Android 13 or newer; on older versions, edit Quick Settings yourself). The **Cast to TV** button casts to the TV you used last, and stops the cast when tapped again. Hold it to open the app.

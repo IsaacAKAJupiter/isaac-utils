@@ -52,6 +52,9 @@ pub enum Message {
         files: Vec<Listed>,
         #[serde(default)]
         folders: Vec<String>,
+        /// It's one picture, which was just taken for this.
+        #[serde(default)]
+        picture: bool,
     },
     Accepted {
         id: String,

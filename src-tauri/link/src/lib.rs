@@ -14,7 +14,7 @@ mod transfer;
 
 pub use connection::{Connection, Error, Hello};
 pub use discovery::{Found, discover};
-pub use link::{Command, Event, Link, Options, State};
+pub use link::{Command, Content, Event, Item, Link, Options, State, Status};
 pub use stop::Stop;
 pub use store::{Device, Store, save_private};
 pub use system::computer_name;
@@ -23,10 +23,12 @@ pub use system::computer_name;
 pub const TEXT: &str = "text";
 /// Takes files.
 pub const FILES: &str = "files";
+/// Takes pictures that were just taken, and puts them on the clipboard.
+pub const PICTURES: &str = "pictures";
 /// Shows a cast, or plays its sound.
 pub const CAST: &str = "cast";
 
 /// What a computer can do.
 pub(crate) fn computer_can() -> Vec<String> {
-    vec![TEXT.into(), FILES.into()]
+    vec![TEXT.into(), FILES.into(), PICTURES.into()]
 }

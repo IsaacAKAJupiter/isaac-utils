@@ -106,7 +106,9 @@ class MainActivity : ComponentActivity() {
     // Others can reach this device while the app is on the screen.
     override fun onStart() {
         super.onStart()
-        if (!isTv(this)) Sharing.hold(this)
+        if (isTv(this)) return
+        Sharing.hold(this)
+        Pictures.sendWaiting(this)
     }
 
     override fun onStop() {
@@ -195,6 +197,10 @@ private fun SendScreen(onShare: () -> Unit, onReceive: () -> Unit) {
             is CastState.Idle -> {
                 current.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth()) { Text("Text and files") }
+                OutlinedButton(
+                    onClick = { context.startActivity(Intent(context, PictureActivity::class.java)) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Picture to a computer") }
                 NearbyReceivers(onPick = { cast("${it.address.host}:${it.address.port}") })
                 AddressEntry(address, "TV address", "Cast to this address", onChange = { address = it }) {
                     settings.edit().putString("address", address).apply()
@@ -351,7 +357,7 @@ private fun QualityChoice() {
 }
 
 @Composable
-private fun Choice(title: String, options: List<Int>, selected: Int, label: (Int) -> String, onSelect: (Int) -> Unit) {
+internal fun Choice(title: String, options: List<Int>, selected: Int, label: (Int) -> String, onSelect: (Int) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
