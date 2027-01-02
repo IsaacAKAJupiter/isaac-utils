@@ -1,8 +1,8 @@
 # Plan: a new file and text transfer
 
-This replaces the "p2p" page. Step 1 is built, the rest isn't.
+This replaces the "p2p" page. Steps 1 and 2 are built, the rest isn't.
 
-## What is wrong today
+## What was wrong before
 
 Read in the code, not tried out:
 

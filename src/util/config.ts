@@ -17,11 +17,6 @@ export type ConfigUnixFetchFormat =
     | 'microseconds'
     | 'nanoseconds';
 
-export interface ConfigP2PContact {
-    name: string;
-    ip: string;
-}
-
 export interface ConfigBarcodeLastSettings {
     type: string;
     text: string;
@@ -40,10 +35,6 @@ export interface Config {
     uuid: {
         namespace?: string;
         version: string;
-    };
-    p2p: {
-        contacts: ConfigP2PContact[];
-        scanSize: number;
     };
     barcode: {
         lastSettings?: ConfigBarcodeLastSettings;
@@ -71,10 +62,6 @@ export function defaultConfig(): Config {
         uuid: {
             namespace: undefined,
             version: 'v4',
-        },
-        p2p: {
-            contacts: [],
-            scanSize: 100,
         },
         barcode: {},
         cast: { hideProcessorNote: false },

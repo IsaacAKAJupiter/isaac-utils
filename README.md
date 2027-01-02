@@ -8,10 +8,8 @@ A collection of utilities made by and for Isaac (and maybe others).
 - Copy current unix time in seconds and milliseconds.
 - Highlight unix timestamp and use shortcut to popup small window with human readable version.
 - Generate UUIDs versions 1, 3, 4, 5, 6, 7. With the ability to store a common namespace for 3/5.
-- Send text to other computers that run the app, encrypted. They find each other on the local network, and pair once with a PIN. The plan for files and phones is in [docs/plans/file-transfer.md](docs/plans/file-transfer.md).
-- Send files/text via a P2P transfer, store peers via contacts.
+- Send text, files and folders to other computers that run the app, encrypted. They find each other on the local network, and pair once with a PIN. The plan for phones is in [docs/plans/file-transfer.md](docs/plans/file-transfer.md).
 - Cast a Windows or Linux PC's screen or sound to an Android phone or TV, using the [companion app](companion/README.md). On Linux, this [may need more packages](docs/casting-on-linux.md).
-- Port scan for available peers on the local network to send files/text to.
 
 ## Actions
 
@@ -37,7 +35,7 @@ Only use releases that are at least 7 days old. pnpm enforces this (`minimumRele
 
 Run `cargo test --workspace` in `src-tauri`. On Windows, this also casts the PC's screen and sound to a stand-in for a phone, so it needs a monitor, a graphics card and a network. On Linux it does too, and the desktop has to share its screen without asking, so leave it out with `--exclude cast` on a normal one.
 
-To only test exchanging things with other devices, which is quick and works anywhere, run `cargo test -p link`. To do that without the app, run `cargo run -p link --example console -- <settings file>`, and type commands such as `{"do":"look","on":true}`. `Command` in `src-tauri/link/src/link.rs` has them all.
+To only test exchanging things with other devices, which is quick and works anywhere, run `cargo test -p link`. To do that without the app, run `cargo run -p link --example console -- <settings file> <folder for received files>`, and type commands such as `{"do":"look","on":true}`. `Command` in `src-tauri/link/src/link.rs` has them all.
 
 To cast without opening the app, run `cargo run -p cast --example console -- <settings file>`, and type commands such as `{"do":"state"}`. `Command` in `src-tauri/cast/src/caster.rs` has them all.
 

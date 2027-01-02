@@ -1,6 +1,8 @@
-//! Two devices on one computer, which pair and send each other text. They only listen on this computer itself, so the
+//! Two devices on one computer, which pair and send each other text and files. They only listen on this computer itself, so the
 //! firewall doesn't ask anything.
 
+use std::io::Read;
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -29,6 +31,7 @@ impl Device {
         let (to, events) = channel();
         let options = Options {
             settings: self.folder.join("devices.json"),
+            downloads: self.folder.join("downloads"),
             name: Some(name.into()),
             listen: "127.0.0.1:0".parse().unwrap(),
             find: false,
@@ -93,11 +96,69 @@ impl Device {
 
     fn send(&mut self, to: &str, text: &str) -> Value {
         self.tell(json!({"do": "sendText", "to": to, "text": text}));
-        self.wait("result", |e| (e["event"] == "item" && e["item"]["status"] != "sending").then(|| e["item"].clone()))
+        self.wait("result", |e| (e["event"] == "item" && ended(&e["item"])).then(|| e["item"].clone()))
     }
 
     fn receive(&mut self) -> Value {
         self.wait("text", |e| (e["item"]["incoming"] == true).then(|| e["item"].clone()))
+    }
+}
+
+/// Whether nothing more happens to it.
+fn ended(item: &Value) -> bool {
+    ["done", "failed", "cancelled"].iter().any(|s| item["status"] == *s)
+}
+
+impl Device {
+    /// Makes a file to send, and returns where it is.
+    fn file(&self, path: &str, data: &[u8]) -> String {
+        let path = self.folder.join("own").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, data).unwrap();
+        path.to_str().unwrap().into()
+    }
+
+    fn own(&self, path: &str) -> String {
+        self.folder.join("own").join(path).to_str().unwrap().into()
+    }
+
+    fn send_files(&self, to: &str, paths: &[String]) {
+        self.tell(json!({"do": "sendFiles", "to": to, "paths": paths}));
+    }
+
+    fn item(&mut self, status: &str) -> Value {
+        self.wait(status, |e| (e["item"]["status"] == status).then(|| e["item"].clone()))
+    }
+
+    fn end(&mut self) -> Value {
+        self.wait("end", |e| ended(&e["item"]).then(|| e["item"].clone()))
+    }
+
+    fn got(&self, path: &str) -> Vec<u8> {
+        std::fs::read(self.folder.join("downloads").join(path)).unwrap()
+    }
+
+    /// The names of everything received.
+    fn downloads(&self) -> Vec<String> {
+        let Ok(all) = self.folder.join("downloads").read_dir() else { return Vec::new() };
+        let mut all: Vec<_> = all.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        all.sort();
+        all
+    }
+
+    /// Something in between, which breaks the connection after so many bytes.
+    fn breaks_after(&self, bytes: usize) -> String {
+        let (real, listener) = (self.address(), TcpListener::bind("127.0.0.1:0").unwrap());
+        let address = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let near = listener.accept().unwrap().0;
+            let far = TcpStream::connect(real).unwrap();
+            let (mut back_from, mut back_to) = (far.try_clone().unwrap(), near.try_clone().unwrap());
+            std::thread::spawn(move || std::io::copy(&mut back_from, &mut back_to));
+            let _ = std::io::copy(&mut (&near).take(bytes as u64), &mut &far);
+            let _ = (near.shutdown(Shutdown::Both), far.shutdown(Shutdown::Both));
+        });
+        address
     }
 }
 
@@ -186,4 +247,104 @@ fn a_hidden_device_only_talks_to_paired_ones() {
     let mut c = Device::new("Gamma");
     c.tell(json!({"do": "pair", "id": "", "name": "typed", "address": b.address()}));
     assert_eq!(c.message(), "Beta doesn't accept new devices right now.");
+}
+
+#[test]
+fn files_ask_first_and_arrive_complete() {
+    let (mut a, mut b) = (Device::new("Alpha"), Device::new("Beta"));
+    let b_id = a.pair_with(&mut b);
+    let big: Vec<u8> = (0..3_000_000u32).map(|n| (n.wrapping_mul(n) >> 7) as u8).collect();
+    let paths = [a.file("big.bin", &big), a.file("empty.txt", b""), a.own("Trip")];
+    a.file("Trip/day 1/Zoë.txt", b"hello");
+    std::fs::create_dir(a.own("Trip/nothing here")).unwrap();
+    a.send_files(&b_id, &paths);
+
+    let asked = b.item("asking");
+    assert_eq!(asked["names"], json!(["Trip", "big.bin", "empty.txt"]));
+    assert_eq!((&asked["files"], &asked["size"]), (&json!(3), &json!(3_000_005)));
+    a.item("waiting");
+    assert!(b.downloads().is_empty());
+    b.tell(json!({"do": "accept", "id": asked["id"]}));
+    assert_eq!(a.end()["status"], "done");
+    let done = b.end();
+    assert_eq!((&done["status"], &done["done"]), (&json!("done"), &json!(3_000_005)));
+    assert!(std::path::Path::new(done["saved"].as_str().unwrap()).exists());
+    assert_eq!(b.downloads(), ["Trip", "big.bin", "empty.txt"]);
+    assert!(b.got("big.bin") == big && b.got("empty.txt").is_empty());
+    assert_eq!(b.got("Trip/day 1/Zoë.txt"), b"hello");
+    assert!(b.folder.join("downloads/Trip/nothing here").is_dir());
+
+    // Without asking from now on, into another folder, and several at once.
+    let a_id = asked["device"].clone();
+    b.tell(json!({"do": "alwaysAccept", "id": a_id, "on": true}));
+    let other = b.folder.join("downloads/other");
+    std::fs::create_dir(&other).unwrap();
+    b.tell(json!({"do": "folder", "path": other}));
+    (0..5).for_each(|_| a.send_files(&b_id, &paths[..1]));
+    assert!((0..5).all(|_| a.end()["status"] == "done"));
+    assert!((0..5).all(|_| b.end()["status"] == "done"));
+    assert!(b.got("other/big.bin") == big && b.got("other/big (5).bin") == big);
+
+    // One that was picked isn't made again, as it may be on a disk that isn't there.
+    std::fs::remove_dir_all(&other).unwrap();
+    a.send_files(&b_id, &paths[..1]);
+    assert_eq!(a.end()["reason"], "Beta has no folder to save it in.");
+    assert!(b.end()["reason"].as_str().unwrap().ends_with("it isn't there."));
+    a.send_files(&b_id, &[a.own("gone")]);
+    assert_eq!(a.end()["reason"], "gone could not be read: it isn't there.");
+}
+
+#[test]
+fn either_side_can_stop_files() {
+    let (mut a, mut b) = (Device::new("Alpha"), Device::new("Beta"));
+    let b_id = a.pair_with(&mut b);
+    let paths = [a.file("big.bin", &vec![7; 40_000_000])];
+    // Before accepting.
+    a.send_files(&b_id, &paths);
+    let asked = b.item("asking");
+    b.tell(json!({"do": "cancel", "id": asked["id"]}));
+    assert_eq!(b.end()["status"], "cancelled");
+    let failed = a.end();
+    assert_eq!(failed["reason"], "Beta cancelled it.");
+    a.tell(json!({"do": "again", "id": failed["id"]}));
+    b.item("asking");
+    let waiting = a.item("waiting");
+    a.tell(json!({"do": "cancel", "id": waiting["id"]}));
+    assert_eq!(a.end()["status"], "cancelled");
+    assert_eq!(b.end()["reason"], "Alpha cancelled it.");
+
+    // Halfway.
+    b.tell(json!({"do": "alwaysAccept", "id": asked["device"], "on": true}));
+    let halfway = |e: &Value| (e["event"] == "progress" && e["done"].as_u64() > Some(0)).then(|| e["id"].clone());
+    a.send_files(&b_id, &paths);
+    let id = b.wait("progress", halfway);
+    b.tell(json!({"do": "cancel", "id": id}));
+    assert_eq!(a.end()["reason"], "Beta cancelled it.");
+    assert_eq!(b.end()["status"], "cancelled");
+    a.send_files(&b_id, &paths);
+    let id = a.wait("progress", halfway);
+    a.tell(json!({"do": "cancel", "id": id}));
+    assert_eq!(a.end()["status"], "cancelled");
+    assert_eq!(b.end()["reason"], "Alpha cancelled it.");
+    assert!(b.downloads().is_empty());
+}
+
+#[test]
+fn a_broken_connection_is_noticed() {
+    let (mut a, mut b) = (Device::new("Alpha"), Device::new("Beta"));
+    let b_id = a.pair_with(&mut b);
+    b.tell(json!({"do": "visible", "on": true}));
+    let between = b.breaks_after(1_000_000);
+    let pairings = a.folder.join("devices.json");
+    // Goes through something that breaks from now on.
+    a.link = None;
+    let saved = std::fs::read_to_string(&pairings).unwrap().replace(&b.address(), &between);
+    std::fs::write(&pairings, saved).unwrap();
+    a.start("Alpha");
+    a.send_files(&b_id, &[a.file("big.bin", &vec![7; 5_000_000])]);
+    let asked = b.item("asking");
+    b.tell(json!({"do": "accept", "id": asked["id"]}));
+    assert_eq!(a.end()["reason"], "The connection to Beta was lost.");
+    assert_eq!(b.end()["reason"], "The connection to Alpha was lost.");
+    assert!(b.downloads().is_empty());
 }

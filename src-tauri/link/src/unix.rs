@@ -1,11 +1,14 @@
 //! What only works this way outside Windows. `windows.rs` has the same for Windows.
 
+use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::time::Duration;
 
 pub fn computer_name() -> String {
     let mut name = [0u8; 256];
@@ -17,15 +20,26 @@ pub fn computer_name() -> String {
     if worked && !name.is_empty() { name.into() } else { "Computer".into() }
 }
 
-/// Waits a moment until there's something to read, or the other side closed the connection.
-pub fn has_news(stream: &TcpStream) -> io::Result<bool> {
+/// Waits until there's something to read, or the other side closed the connection. Returns false after `wait`.
+pub fn has_news(stream: &TcpStream, wait: Duration) -> io::Result<bool> {
     let mut wanted = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    match unsafe { libc::poll(&mut wanted, 1, 100) } {
+    match unsafe { libc::poll(&mut wanted, 1, wait.as_millis() as i32) } {
         ..0 => match io::Error::last_os_error() {
             e if e.kind() == io::ErrorKind::Interrupted => Ok(false),
             e => Err(e),
         },
         count => Ok(count > 0),
+    }
+}
+
+/// How many bytes this user can still save there.
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    let folder = CString::new(folder.as_os_str().as_bytes())?;
+    let mut about: libc::statvfs = unsafe { std::mem::zeroed() };
+    match unsafe { libc::statvfs(folder.as_ptr(), &mut about) } {
+        #[allow(clippy::unnecessary_cast)] // Smaller on some systems.
+        0 => Ok(about.f_bavail as u64 * about.f_frsize as u64),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 

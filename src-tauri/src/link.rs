@@ -21,7 +21,8 @@ fn try_start(app: &AppHandle) -> Result<(), String> {
     if link.is_none() {
         let config = app.path().app_config_dir().map_err(|e| e.to_string())?;
         let to = app.clone();
-        *link = Some(Link::new(Options::new(config.join("devices.json")), move |event| {
+        let downloads = app.path().download_dir().or_else(|_| app.path().home_dir()).map_err(|e| e.to_string())?;
+        *link = Some(Link::new(Options::new(config.join("devices.json"), downloads), move |event| {
             let _ = to.emit_to("main", "e_link", event);
         })?);
     }
