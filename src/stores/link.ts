@@ -4,6 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { get, writable } from 'svelte/store';
 import { formatBytes } from '../util/format';
 import { sendNotification } from '../util/notification';
+import { addAlert } from './alert';
 import { currentPage } from './main-window';
 
 export interface LinkDevice {
@@ -15,6 +16,8 @@ export interface LinkDevice {
     paired: boolean;
     /** Its files arrive without asking. */
     alwaysAccept: boolean;
+    /** Can be asked for a picture. */
+    camera: boolean;
 }
 
 export type LinkPairing = { name: string } & (
@@ -91,6 +94,7 @@ type LinkEvent =
     | { event: 'items'; items: LinkItem[] }
     | { event: 'item'; item: LinkItem }
     | { event: 'progress'; id: string; done: number }
+    | { event: 'askedPicture'; name: string; problem: string | null }
     | { event: 'paired'; id: string };
 
 export type LinkCommand =
@@ -103,6 +107,7 @@ export type LinkCommand =
           id: string;
       }
     | { do: 'sendText'; to: string; text: string }
+    | { do: 'askPicture'; to: string }
     | { do: 'sendFiles'; to: string; paths: string[] }
     | { do: 'alwaysAccept'; id: string; on: boolean }
     /** Null means the usual folder. */
@@ -196,6 +201,15 @@ async function handleLinkEvent(event: LinkEvent) {
                         : i
                 )
             );
+            break;
+        case 'askedPicture':
+            addAlert({
+                type: event.problem ? 'error' : 'info',
+                message:
+                    event.problem ??
+                    `Now tap the notification on ${event.name}. The picture goes to this computer's clipboard.`,
+                timeout: 8000,
+            });
             break;
         case 'paired':
             linkChosen.set(event.id);

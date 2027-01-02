@@ -25,6 +25,8 @@ pub const TEXT: &str = "text";
 pub const FILES: &str = "files";
 /// Takes pictures that were just taken, and puts them on the clipboard.
 pub const PICTURES: &str = "pictures";
+/// Can be asked to take a picture, which its user then does or not.
+pub const CAMERA: &str = "camera";
 /// Shows a cast, or plays its sound.
 pub const CAST: &str = "cast";
 

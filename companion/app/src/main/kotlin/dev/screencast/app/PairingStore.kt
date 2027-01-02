@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import dev.screencast.core.Address
+import dev.screencast.core.CAN_ASK_CAMERA
 import dev.screencast.core.CAN_CAST
 import dev.screencast.core.CAN_FILES
 import dev.screencast.core.CAN_TEXT
@@ -31,7 +32,9 @@ fun abilities(context: Context): List<String> = when {
     // Before Android 10, apps need a permission for all files to save one in Downloads.
     Build.VERSION.SDK_INT < 29 -> listOf(CAN_CAST, CAN_TEXT)
     else -> listOf(CAN_CAST, CAN_TEXT, CAN_FILES)
-}
+} + listOfNotNull(
+    CAN_ASK_CAMERA.takeIf { !isTv(context) && context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) },
+)
 
 /** How this device introduces itself. */
 fun thisDevice(context: Context, supported: List<Quality> = emptyList()) =

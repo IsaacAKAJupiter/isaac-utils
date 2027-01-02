@@ -432,3 +432,37 @@ fn pictures_arrive_without_asking_and_stay_out_of_downloads() {
     phone.send(&json!({"type": "files", "id": "02", "files": [listed, listed], "picture": true})).unwrap();
     assert_eq!(until(&mut phone, "ended")["reason"], "pictures can't take this as a picture.");
 }
+
+#[test]
+fn a_phone_can_be_asked_for_a_picture() {
+    let mut computer = Device::new("asks");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let me = Hello { id: "ab".into(), name: "Phone".into(), port, can: vec![link::TEXT.into(), link::CAMERA.into()], ..Default::default() };
+    let mut call = Connection::call(&computer.address(), me.clone(), &Stop::default()).unwrap();
+    let key = call.pair(|_, _| Ok(computer.pin().parse().unwrap())).unwrap();
+    // It may still be saving that.
+    computer.wait("paired phone", |e| (e["state"]["devices"][0]["camera"] == true).then_some(()));
+    drop(call);
+
+    for problem in [None, Some("Not now.")] {
+        computer.tell(json!({"do": "askPicture", "to": "ab"}));
+        let mut asked = Connection::answer(listener.accept().unwrap().0, me.clone(), &Stop::default()).unwrap();
+        asked.authenticate(Some(key.to_vec()), |_| panic!("they are paired")).unwrap();
+        let question: Value = asked.receive_as(Duration::from_secs(5)).unwrap();
+        assert_eq!(question["type"], "ask-picture");
+        asked
+            .send(&match problem {
+                None => json!({"type": "received", "id": question["id"]}),
+                Some(why) => json!({"type": "ended", "id": question["id"], "reason": why}),
+            })
+            .unwrap();
+        let answer = computer.wait("answer", |e| (e["event"] == "askedPicture").then(|| e.clone()));
+        assert_eq!((&answer["name"], &answer["problem"]), (&json!("Phone"), &json!(problem)));
+    }
+
+    drop(listener);
+    computer.tell(json!({"do": "askPicture", "to": "ab"}));
+    let answer = computer.wait("answer", |e| (e["event"] == "askedPicture").then(|| e.clone()));
+    assert!(answer["problem"].as_str().unwrap().starts_with("Phone can't be reached."));
+}

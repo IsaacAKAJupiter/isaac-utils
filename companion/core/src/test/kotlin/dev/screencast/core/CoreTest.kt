@@ -40,6 +40,7 @@ class CoreTest {
             Step.WrongPin,
             Step.Reject("no"),
         ).forEach { assertEquals(it, decodeStep(it.encode())) }
+        assertEquals(Message.AskPicture("1"), decodeMessage("""{"type":"ask-picture","id":"1"}"""))
         assertEquals(Message.Unknown, decodeMessage("""{"type":"something-new","id":"1"}"""))
     }
 

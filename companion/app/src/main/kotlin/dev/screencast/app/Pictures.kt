@@ -2,6 +2,7 @@ package dev.screencast.app
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
@@ -35,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -62,6 +64,7 @@ import dev.screencast.core.randomHex
 import java.io.File
 import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 
 /** Pictures for the clipboard of a computer. They wait in the app's private storage until they arrive. */
 object Pictures {
@@ -141,7 +144,24 @@ class PictureActivity : ComponentActivity() {
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) // The app is always dark.
         enableEdgeToEdge(bars, bars)
         Pictures.sendWaiting(this)
+        if (savedInstanceState == null) useComputer(intent)
         setContent { AppTheme { PictureScreen() } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        useComputer(intent)
+    }
+
+    /** The one that asked for a picture, if that's why this opens. */
+    private fun useComputer(intent: Intent) {
+        val id = intent.getStringExtra(EXTRA_COMPUTER) ?: return
+        Pictures.setComputer(this, id)
+        Sharing.devicesChanged.update { it + 1 }
+    }
+
+    companion object {
+        const val EXTRA_COMPUTER = "computer"
     }
 }
 
@@ -188,7 +208,7 @@ private fun Camera(to: KnownDevice, onSwitch: () -> Unit) {
         }
     }
     val worker = remember { Executors.newSingleThreadExecutor() }
-    androidx.compose.runtime.DisposableEffect(Unit) {
+    DisposableEffect(Unit) {
         onDispose {
             camera.unbind()
             worker.shutdown() // Finishes what was taken already.

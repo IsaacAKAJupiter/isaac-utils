@@ -64,6 +64,10 @@ pub enum Message {
         #[serde(default)]
         partial: u64,
     },
+    /// Asks the user of a phone to take a picture for this computer. `Received` means that they see the question.
+    AskPicture {
+        id: String,
+    },
     /// All data of a file has been sent.
     FileEnd {
         /// SHA-256, in hex.

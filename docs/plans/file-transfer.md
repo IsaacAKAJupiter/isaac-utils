@@ -1,6 +1,6 @@
 # Plan: a new file and text transfer
 
-This replaces the "p2p" page. Steps 1 to 6 are built, the last one isn't. Of step 6, pasting still has to be tried on a real desktop, and there is no small window with the last pictures. They're in the list on the Send page instead.
+This replaces the "p2p" page. All steps are built. Of step 6, pasting still has to be tried on a real desktop, and there is no small window with the last pictures. They're in the list on the Send page instead.
 
 ## What was wrong before
 
