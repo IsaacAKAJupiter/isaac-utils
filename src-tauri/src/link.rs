@@ -29,6 +29,15 @@ fn try_start(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// The devices that are paired, which casting uses too.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn store(app: &AppHandle) -> Result<std::sync::Arc<link::Store>, String> {
+    try_start(app)?;
+    let devices = app.state::<Devices>();
+    let link = devices.0.lock().unwrap();
+    Ok(link.as_ref().ok_or("Exchanging things with other devices isn't running.")?.store())
+}
+
 /// Gets it ready, unless it is already.
 #[tauri::command]
 pub fn c_link_start(app: AppHandle) -> Result<(), String> {

@@ -1,6 +1,6 @@
-# Isaac's Simple Screencast
+# Isaac Utils for phones and TVs
 
-The phone and TV app that [Isaac Utils](../README.md) casts to. It shows a PC's screen, or only plays its sound. It also mirrors an Android phone to a Fire Stick, or any other Android device, over your Wi-Fi. No Chromecast, account or cloud server.
+The phone and TV app of [Isaac Utils](../README.md), which a computer can cast to. It shows a PC's screen, or only plays its sound. It also mirrors an Android phone to a Fire Stick, or any other Android device, over your Wi-Fi. No Chromecast, account or cloud server.
 
 > [!WARNING]
 > This project was heavily created with AI. It is a personal tool, shared as is.
@@ -10,6 +10,8 @@ The phone finds the TV by itself, and pairs with it once using a PIN shown on th
 ## Install
 
 Both devices use the same `isaacs-simple-screencast.apk`, which is with the [releases](https://github.com/IsaacAKAJupiter/isaac-utils/releases) of Isaac Utils.
+
+Before version 0.6.0 this was another app, called Isaac's Simple Screencast. Uninstall that one first, as the two can't receive at the same time, and pair everything again.
 
 **Fire Stick**
 
@@ -86,7 +88,7 @@ Needs the Android SDK and JDK 17 or newer. Run everything from this folder.
 .\gradlew :core:test :app:assembleDebug
 ```
 
-- `core`: connection protocol, with no Android code. `src-tauri/cast` of Isaac Utils speaks the same protocol
+- `core`: connection protocol, with no Android code. `src-tauri/link` and `src-tauri/cast` of Isaac Utils speak the same protocol
 - `app`: the Android sender and receiver
 
 The app is built to `app/build/outputs/apk/debug/app-debug.apk`.

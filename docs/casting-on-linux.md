@@ -76,4 +76,4 @@ To try only one, name it. The names are `VA-API`, `VA-API, low power`, `NVENC`, 
 ISAAC_UTILS_ENCODER=x264 isaac-utils
 ```
 
-Pairings are in `~/.config/isaacs-simple-screencast/settings.json`, which only your user can read.
+Pairings are in `~/.config/ca.isaacoram.utils/devices.json`, which only your user can read.

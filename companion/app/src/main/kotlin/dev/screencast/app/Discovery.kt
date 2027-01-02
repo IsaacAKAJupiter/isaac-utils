@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.util.Log
 import dev.screencast.core.Address
+import dev.screencast.core.CAN_CAST
 import java.net.Inet4Address
 import kotlin.coroutines.resume
 import kotlinx.coroutines.channels.Channel
@@ -22,7 +23,7 @@ data class FoundReceiver(val id: String, val name: String, val address: Address)
 /** Lets phones on the same network find receivers without typing an address (mDNS). */
 object Discovery {
     private const val TAG = "Screencast"
-    private const val TYPE = "_isaacs-cast._tcp"
+    private const val TYPE = "_isaac-utils._tcp"
 
     private fun manager(context: Context) = context.applicationContext.getSystemService(NsdManager::class.java)
 
@@ -33,6 +34,7 @@ object Discovery {
             serviceType = TYPE
             setPort(port)
             setAttribute("id", PairingStore(context).ownId)
+            setAttribute("can", CAN_CAST)
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) { Log.i(TAG, "Announced as ${info.serviceName}") }
@@ -92,6 +94,9 @@ object Discovery {
         @Suppress("DEPRECATION")
         val hosts = if (Build.VERSION.SDK_INT >= 34) details.hostAddresses else listOfNotNull(details.host)
         val host = hosts.firstOrNull { it is Inet4Address }?.hostAddress ?: return@withTimeoutOrNull null
+        // Computers are there too, but they can't show a cast.
+        val can = details.attributes["can"]?.let { String(it) }.orEmpty().split(',')
+        if (CAN_CAST !in can) return@withTimeoutOrNull null
         val id = details.attributes["id"]?.let { String(it) } ?: return@withTimeoutOrNull null
         FoundReceiver(id, info.serviceName, Address(host, details.port))
     }

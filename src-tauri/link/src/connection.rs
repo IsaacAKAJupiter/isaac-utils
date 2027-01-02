@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pairing::{FrameCipher, KeyExchange, PIN_BITS, Secret, Side, new_pin, random};
 use crate::stop::Stop;
+use crate::store::Store;
 use crate::system::has_news;
 
 pub const DEFAULT_PORT: u16 = 27800;
@@ -131,9 +132,22 @@ pub struct Hello {
     pub name: String,
     /// Where this device answers others, or 0.
     pub port: u16,
-    /// What it can do, such as "text".
+    /// What it can do, such as `TEXT`.
     pub can: Vec<String>,
+    /// New for every connection, and filled in by it.
     pub key: String,
+}
+
+impl Hello {
+    /// How a computer introduces itself.
+    pub fn of_computer(store: &Store, name: &str, port: u16) -> Hello {
+        let id = store.get(|s| s.id.clone());
+        Hello { id, name: clean_name(name), port, can: crate::computer_can(), ..Default::default() }
+    }
+
+    pub fn can(&self, what: &str) -> bool {
+        self.can.iter().any(|can| can == what)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -400,13 +414,13 @@ impl Connection {
         }
     }
 
-    /// Only works once paired.
-    pub fn send(&mut self, message: &Message) -> Result<()> {
+    /// Only works once paired. It's a `Message`, or one of a cast.
+    pub fn send(&mut self, message: &impl Serialize) -> Result<()> {
         if self.send_if_it_fits(message)? { Ok(()) } else { broken("that is too big to send") }
     }
 
     /// Returns false, and sends nothing, if it's more than the other side takes at once.
-    pub fn send_if_it_fits(&mut self, message: &Message) -> Result<bool> {
+    pub fn send_if_it_fits(&mut self, message: &impl Serialize) -> Result<bool> {
         let message = serde_json::to_vec(message).expect("always valid");
         if message.len() + FRAME_EXTRA > MAX_FRAME {
             return Ok(false);
@@ -429,23 +443,39 @@ impl Connection {
 
     /// Waits for the next message or piece of a file, but only so long. Skips what only newer versions know.
     pub fn next(&mut self, timeout: Duration) -> Result<News> {
-        let Some((_, open)) = &mut self.ciphers else { return broken("not paired yet") };
         let deadline = Instant::now() + timeout;
         loop {
-            let frame = read_frame(&mut self.stream, MAX_FRAME, Some(deadline), &self.stop)?;
-            let Some(mut frame) = open.open(&frame) else {
-                return broken("something was damaged or changed on the way");
-            };
-            match frame.first() {
-                Some(&MESSAGE) => match parse(&frame[1..])? {
+            match self.next_frame(deadline)? {
+                (MESSAGE, message) => match parse(&message)? {
                     Message::Unknown => {}
                     message => return Ok(News::Message(message)),
                 },
-                Some(&DATA) => {
-                    frame.remove(0);
-                    return Ok(News::Data(frame));
-                }
+                (DATA, data) => return Ok(News::Data(data)),
                 _ => {}
+            }
+        }
+    }
+
+    /// Returns its kind and what's in it.
+    fn next_frame(&mut self, deadline: Instant) -> Result<(u8, Vec<u8>)> {
+        let Some((_, open)) = &mut self.ciphers else { return broken("not paired yet") };
+        let frame = read_frame(&mut self.stream, MAX_FRAME, Some(deadline), &self.stop)?;
+        let Some(mut frame) = open.open(&frame) else {
+            return broken("something was damaged or changed on the way");
+        };
+        if frame.is_empty() {
+            return broken("it sent nothing");
+        }
+        let kind = frame.remove(0);
+        Ok((kind, frame))
+    }
+
+    /// Waits for the next message of a cast, which has its own kinds.
+    pub fn receive_as<T: DeserializeOwned>(&mut self, timeout: Duration) -> Result<T> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let (MESSAGE, message) = self.next_frame(deadline)? {
+                return parse(&message);
             }
         }
     }
@@ -469,11 +499,11 @@ impl Connection {
     }
 
     /// Ends the connection so that the last message still arrives. Just closing it could throw that away, if the other
-    /// side is still sending something.
-    pub fn hang_up(&mut self) {
+    /// side is still sending something. Waits only so long for the other side to hang up too.
+    pub fn hang_up(&mut self, patience: Duration) {
         let _ = self.stream.shutdown(Shutdown::Write);
         let (since, mut ignored) = (Instant::now(), vec![0; 64 * 1024]);
-        while since.elapsed() < ANSWER_TIMEOUT {
+        while since.elapsed() < patience {
             match has_news(&self.stream, NEWS_WAIT) {
                 Ok(false) => {}
                 Ok(true) if matches!(self.stream.read(&mut ignored), Ok(1..)) => {}

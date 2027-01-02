@@ -22,10 +22,9 @@ mod here {
         }
     }
 
-    /// The same file as the separate app, Isaac's Simple Screencast, so that receivers stay paired.
     fn settings(app: &AppHandle) -> Result<PathBuf, String> {
-        let config = app.path().config_dir().map_err(|e| e.to_string())?;
-        Ok(config.join("isaacs-simple-screencast/settings.json"))
+        let config = app.path().app_config_dir().map_err(|e| e.to_string())?;
+        Ok(config.join("cast.json"))
     }
 
     /// Gets casting ready, unless it is already.
@@ -34,7 +33,7 @@ mod here {
         let mut caster = cast.0.lock().unwrap();
         if caster.is_none() {
             let to = app.clone();
-            *caster = Some(Caster::new(&settings(&app)?, move |event| {
+            *caster = Some(Caster::new(&settings(&app)?, crate::link::store(&app)?, move |event| {
                 let _ = to.emit_to("main", "e_cast", event);
             })?);
         }

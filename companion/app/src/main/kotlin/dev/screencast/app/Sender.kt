@@ -7,6 +7,7 @@ import android.media.projection.MediaProjection
 import android.os.SystemClock
 import android.util.Log
 import dev.screencast.core.Address
+import dev.screencast.core.CAN_CAST
 import dev.screencast.core.Device
 import dev.screencast.core.Message
 import dev.screencast.core.Quality
@@ -96,13 +97,12 @@ suspend fun send(
     val receiverId = first.peerId
     val receiverName = first.peerName
     var end = first.use {
-        if (first.needsPairing) {
+        if (!first.prove()) {
             first.requestPairing()
             var wrong = false
             while (!first.tryPin(askPin(receiverName, wrong))) wrong = true
-        } else {
-            first.prove()
         }
+        first.startCast(resuming = false)
         rememberReceiver(context, FoundReceiver(receiverId, receiverName, address))
         stream(first)
     }
@@ -128,10 +128,10 @@ suspend fun send(
             triedAt[next] = SystemClock.elapsedRealtime()
             Log.i("Screencast", "Reconnecting to ${next.host}:${next.port}")
             end = try {
-                connect(next, me, resuming = true).use {
+                connect(next, me).use {
                     if (it.peerId != receiverId) throw IOException("Another device has this address now")
-                    if (it.needsPairing) throw RejectedException("$receiverName no longer knows this phone. Cast again to pair.")
-                    it.prove()
+                    if (!it.prove()) throw RejectedException("$receiverName no longer knows this phone. Cast again to pair.")
+                    it.startCast(resuming = true)
                     search.cancel()
                     if (next != lastWorking) {
                         lastWorking = next
@@ -166,10 +166,15 @@ private suspend fun searchFor(context: Context, receiverId: String, found: Mutab
 }
 
 /** Connecting can block for seconds, so if the user stops meanwhile, this returns at once and tidies up later. */
-private suspend fun connect(address: Address, me: Device, resuming: Boolean = false): SignalingConnection {
-    val connecting = CoroutineScope(Dispatchers.IO).async { SignalingConnection.connect(address, me, resuming) }
+private suspend fun connect(address: Address, me: Device): SignalingConnection {
+    val connecting = CoroutineScope(Dispatchers.IO).async { SignalingConnection.connect(address, me) }
     try {
-        return connecting.await()
+        return connecting.await().also {
+            if (CAN_CAST !in it.peerCan) {
+                it.close()
+                throw RejectedException("${it.peerName} can't show a cast.")
+            }
+        }
     } catch (e: CancellationException) {
         connecting.invokeOnCompletion { error -> if (error == null) connecting.getCompleted().close() }
         throw e

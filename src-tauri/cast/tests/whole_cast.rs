@@ -6,11 +6,12 @@ mod receiver;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver as Events, channel};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use cast::{Caster, Command, Event, State};
-use receiver::{Heard, Receiver};
+use link::Store;
+use receiver::{Heard, ID, Receiver};
 use serde_json::{Value, json};
 
 /// Only one may cast at a time.
@@ -38,7 +39,8 @@ impl Pc {
         let to = Mutex::new(to);
         self.events = events;
         let on_event = move |event| drop(to.lock().unwrap().send(event));
-        self.caster = Some(Caster::new(&self.folder.join("settings.json"), on_event).unwrap());
+        let devices = Arc::new(Store::open(&self.folder.join("devices.json")).unwrap());
+        self.caster = Some(Caster::new(&self.folder.join("cast.json"), devices, on_event).unwrap());
     }
 
     fn say(&self, command: Value) {
@@ -63,12 +65,12 @@ impl Pc {
 
     fn pair(&self, r: &Receiver) {
         self.wait("the question for a PIN", |s| s.pin.is_some());
-        self.say(json!({ "do": "pin", "pin": r.pin }));
+        self.say(json!({ "do": "pin", "pin": r.pin() }));
         self.wait("a cast", is("casting"));
     }
 
     fn saved(&self) -> Value {
-        serde_json::from_slice(&std::fs::read(self.folder.join("settings.json")).unwrap()).unwrap()
+        serde_json::from_slice(&std::fs::read(self.folder.join("cast.json")).unwrap()).unwrap()
     }
 }
 
@@ -86,8 +88,6 @@ fn starts_without_a_receiver() {
     pc.say(json!({ "do": "choose", "fps": 30, "sound": false }));
     pc.say(json!({ "do": "picture", "picture": false }));
     pc.wait("the choices", |s| s.quality.fps == 30 && !s.sound && !s.picture);
-    #[cfg(windows)] // Where the separate app is.
-    assert!(Caster::new(&pc.folder.join("other.json"), |_| {}).is_err(), "two at once");
 
     // Nothing listens there, so it keeps trying until told to stop.
     pc.say(json!({ "do": "start", "id": "", "name": "Nobody", "address": "127.0.0.1:1", "picture": true }));
@@ -108,7 +108,7 @@ fn pairs_casts_and_stops() {
     pc.wait("the question for a PIN", |s| s.pin.as_ref().is_some_and(|p| !p.wrong && p.receiver == "Test TV"));
     pc.say(json!({ "do": "pin", "pin": "000000" }));
     pc.wait("another question", |s| s.pin.as_ref().is_some_and(|p| p.wrong));
-    pc.say(json!({ "do": "pin", "pin": r.pin }));
+    pc.say(json!({ "do": "pin", "pin": r.pin() }));
     pc.wait("a cast", is("casting"));
     r.wait("a picture", |h| matches!(h, Heard::Picture));
     r.wait("sound", |h| matches!(h, Heard::Sound));
@@ -167,7 +167,7 @@ fn carries_on_with_sound_after_a_restart() {
     pc.pair(&r);
     r.wait("sound", |h| matches!(h, Heard::Sound));
     pc.caster = None;
-    assert_eq!(pc.saved()["soundOn"], "test-tv");
+    assert_eq!(pc.saved()["soundOn"], ID);
     r.forget();
     pc.start();
     r.wait("a second connection", |h| *h == Heard::LetIn { resuming: true });

@@ -59,8 +59,7 @@ export interface CastState {
 
 type CastEvent =
     | { event: 'state'; state: CastState }
-    | { event: 'thumbnails'; images: Record<string, string> }
-    | { event: 'open' };
+    | { event: 'thumbnails'; images: Record<string, string> };
 
 export type CastCommand =
     | { do: 'state' | 'stop' | 'thumbnails' | 'identify' | 'pickScreen' }
@@ -133,14 +132,6 @@ async function handleCastEvent(event: CastEvent) {
         case 'thumbnails':
             castThumbnails.set(event.images);
             break;
-        case 'open': {
-            // Someone started the separate app, which leaves it to this one.
-            currentPage.set('cast');
-            const window = getCurrentWindow();
-            await window.show();
-            await window.setFocus();
-            break;
-        }
     }
 }
 

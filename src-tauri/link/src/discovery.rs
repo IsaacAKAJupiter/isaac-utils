@@ -25,6 +25,14 @@ pub struct Found {
     pub name: String,
     /// With its port.
     pub address: String,
+    /// What it can do, such as `TEXT`.
+    pub can: Vec<String>,
+}
+
+impl Found {
+    pub fn can(&self, what: &str) -> bool {
+        self.can.iter().any(|can| can == what)
+    }
 }
 
 /// Every network this device is on, except with itself.
@@ -83,7 +91,7 @@ fn question() -> Vec<u8> {
 /// Finds the devices in a reply. They answer for themselves, so the reply comes from their address.
 fn read_reply(reply: &[u8], from: IpAddr) -> Vec<Found> {
     let Ok(packet) = Packet::parse(reply) else { return vec![] };
-    let (mut ports, mut ids) = (BTreeMap::new(), BTreeMap::new());
+    let (mut ports, mut about) = (BTreeMap::new(), BTreeMap::new());
     for record in packet.answers.iter().chain(&packet.additional_records) {
         // Not through Display, which puts a backslash before dots.
         let mut labels = record.name.as_bytes().map(|l| String::from_utf8_lossy(l).into_owned());
@@ -95,8 +103,11 @@ fn read_reply(reply: &[u8], from: IpAddr) -> Vec<Found> {
         match &record.rdata {
             RData::SRV(srv) => drop(ports.insert(name, srv.port)),
             RData::TXT(txt) => {
-                if let Some(Some(id)) = txt.attributes().remove("id") {
-                    ids.insert(name, id);
+                let mut said = txt.attributes();
+                if let Some(Some(id)) = said.remove("id") {
+                    let can = said.remove("can").flatten().unwrap_or_default();
+                    let can: Vec<_> = can.split(',').filter(|c| !c.is_empty()).map(String::from).collect();
+                    about.insert(name, (id, can));
                 }
             }
             _ => {}
@@ -104,7 +115,8 @@ fn read_reply(reply: &[u8], from: IpAddr) -> Vec<Found> {
     }
     let found = |(name, port): (String, u16)| {
         let address = SocketAddr::from((from, port)).to_string();
-        Some(Found { id: ids.remove(&name)?, name: clean_name(&name), address })
+        let (id, can) = about.remove(&name)?;
+        Some(Found { id, name: clean_name(&name), address, can })
     };
     ports.into_iter().filter_map(found).collect()
 }
@@ -115,6 +127,7 @@ pub struct Answer {
     pub id: String,
     pub name: String,
     pub port: u16,
+    pub can: Vec<String>,
 }
 
 /// Answers whoever looks for devices, until stopped.
@@ -189,6 +202,8 @@ fn reply_to(question: &[u8], from: SocketAddrV4, who: &Answer, on: &[Ifv4Addr]) 
     packet.additional_records.push(record(&full, RData::SRV(srv)));
     let mut txt = TXT::new();
     txt.add_attribute("id", Some(who.id.as_bytes())).ok()?;
+    let can = who.can.join(",");
+    txt.add_attribute("can", Some(can.as_bytes())).ok()?;
     packet.additional_records.push(record(&full, RData::TXT(txt)));
     // The address on the network that they share, so that they don't try one that they can't reach.
     for network in on.iter().filter(|n| is_on(n, *from.ip())) {
@@ -202,7 +217,7 @@ mod tests {
     use super::*;
 
     fn who(name: &str) -> Answer {
-        Answer { id: "ab12".into(), name: name.into(), port: 27800 }
+        Answer { id: "ab12".into(), name: name.into(), port: 27800, can: vec!["text".into(), "files".into()] }
     }
 
     fn network(ip: [u8; 4]) -> Ifv4Addr {
@@ -218,7 +233,8 @@ mod tests {
             assert!(directly);
             let found = read_reply(&reply, [192, 168, 1, 20].into());
             let address = "192.168.1.20:27800".to_string();
-            assert_eq!(found, [Found { id: "ab12".into(), name: name.into(), address }]);
+            let can = vec!["text".into(), "files".into()];
+            assert_eq!(found, [Found { id: "ab12".into(), name: name.into(), address, can }]);
             // Only the address that the asker can reach.
             let packet = Packet::parse(&reply).unwrap();
             let addresses = packet.additional_records.iter().filter(|r| matches!(r.rdata, RData::A(_)));

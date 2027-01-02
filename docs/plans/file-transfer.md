@@ -1,6 +1,6 @@
 # Plan: a new file and text transfer
 
-This replaces the "p2p" page. Steps 1 to 3 are built, the rest isn't.
+This replaces the "p2p" page. Steps 1 to 4 are built, the rest isn't.
 
 ## What was wrong before
 
@@ -33,7 +33,7 @@ The tabs, the contacts list and the scan go away.
 
 ### One shared part for casting and transfers
 
-A new Rust package, `src-tauri/link`, finds devices, pairs them and encrypts the connection. It starts from the casting code. Transfers use it first, and casting moves to it in step 4. `companion/core` is the same thing for the phone.
+A new Rust package, `src-tauri/link`, finds devices, pairs them and encrypts the connection. It starts from the casting code. Transfers and casting both use it. `companion/core` is the same thing for the phone.
 
 **Pairing is shared.** Pair a phone once, and it can cast, send and receive. Each device has its own switches for what it may do, so a TV doesn't have to be able to send files. Keys are stored as casting does now: locked to your user on Windows, readable only by you on Linux.
 
@@ -43,9 +43,9 @@ Every device answers to `_isaac-utils._tcp` with its name, its ID and what it ca
 
 ### Pairing and encryption
 
-The encryption stays as it is in casting, as both the computer and the phone already have it.
+The encryption is the one that casting already had.
 
-**The PIN step has to change.** Today, someone who gets in between two devices while they pair can work out the PIN in moments, as there are only a million. The new step checks the PIN bit by bit, as Bluetooth does, so each try gives an attacker a one in a million chance. A wrong PIN is replaced by a new one. For you nothing changes: type the 6 digits that the other device shows.
+**The PIN step is new.** With the old one, someone who got in between two devices while they paired could work out the PIN in moments, as there are only a million. The new one checks the PIN bit by bit, as Bluetooth does, so each try gives an attacker a one in a million chance. A wrong PIN is replaced by a new one. For you nothing changes: type the 6 digits that the other device shows.
 
 ### Transfers
 

@@ -618,25 +618,19 @@ dependencies = [
 name = "cast"
 version = "0.0.0"
 dependencies = [
- "aes-gcm",
  "ashpd",
  "base64 0.23.1",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-base",
  "gstreamer-video",
- "hex",
- "hmac",
  "if-addrs",
  "libc",
+ "link",
  "opus",
- "p256",
  "png",
  "serde",
  "serde_json",
- "sha2",
- "simple-dns",
- "socket2",
  "str0m",
  "windows 0.62.2",
 ]

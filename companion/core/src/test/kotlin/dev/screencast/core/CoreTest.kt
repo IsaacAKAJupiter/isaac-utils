@@ -1,14 +1,17 @@
 package dev.screencast.core
 
+import java.io.DataInputStream
 import java.io.IOException
+import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.BlockingQueue
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -16,25 +19,28 @@ class CoreTest {
     private fun <T> CompletableFuture<T>.await(): T = get(10, TimeUnit.SECONDS)
 
     @Test
-    fun `messages survive a round trip on one line`() {
+    fun `messages survive a round trip`() {
         listOf(
-            Message.Hello(1, "Living room \"TV\""),
-            Message.Reject("no"),
+            Message.Cast(true, listOf(Quality(1920, 60))),
             Message.Offer("v=0\r\no=- 1 2\r\n"),
             Message.Answer("v=0\r\n"),
             Message.Candidate("0", 0, "candidate:1 1 udp"),
             Message.Candidate(null, 0, "x"),
-            Message.Hello(1, "TV", listOf(Quality(1920, 60))),
             Message.Playback(58),
             Message.Pause(true),
-            Message.Pairing,
-            Message.Proof("ab"),
-            Message.WrongPin,
             Message.Bye,
-        ).forEach {
-            assertFalse(it.encode().contains('\n'))
-            assertEquals(it, decodeMessage(it.encode()))
-        }
+        ).forEach { assertEquals(it, decodeMessage(it.encode())) }
+        listOf(
+            Step.Hello(3, "ab", "Living room \"TV\"", 27800, listOf("cast"), "00"),
+            Step.Proof("ab"),
+            Step.NotPaired,
+            Step.Pairing,
+            Step.Commit("ab"),
+            Step.Reveal("ab"),
+            Step.WrongPin,
+            Step.Reject("no"),
+        ).forEach { assertEquals(it, decodeStep(it.encode())) }
+        assertEquals(Message.Unknown, decodeMessage("""{"type":"files","id":"1","files":[{"path":"a"}]}"""))
     }
 
     private class Memory(override val ownId: String) : Pairings {
@@ -43,120 +49,126 @@ class CoreTest {
         override fun save(id: String, name: String, key: ByteArray) { keys[id] = key }
     }
 
-    private val phoneKeys = Memory("phone")
-    private val tvKeys = Memory("tv")
+    private val phoneKeys = Memory("aa")
+    private val tvKeys = Memory("bb")
     private val phoneDevice = Device("Phone", listOf(Quality(1920, 60)), phoneKeys)
     private val tvDevice = Device("TV", listOf(Quality(1280, 60)), tvKeys)
 
-    private fun pairBeforehand() = ByteArray(32) { 7 }.let { phoneKeys.keys["tv"] = it; tvKeys.keys["phone"] = it }
+    private fun pairBeforehand() = ByteArray(32) { 7 }.let { phoneKeys.keys["bb"] = it; tvKeys.keys["aa"] = it }
 
     /** Runs [phone] against a TV that shows [pins], and returns what the TV made of it. */
     private fun meet(
-        pins: CompletableFuture<String> = CompletableFuture(),
+        pins: BlockingQueue<String> = LinkedBlockingQueue(),
         busy: String? = null,
-        resuming: Boolean = false,
         phone: (SignalingConnection) -> Unit,
     ): Result<SignalingConnection> = SignalingServer(tvDevice, 0).use { server ->
         val tv = CompletableFuture.supplyAsync {
             val connection = server.accept()!!
-            runCatching { connection.apply { authenticateSender { pins.complete(it); busy } } }
+            runCatching { connection.apply { authenticateSender { pins.put(it); busy } } }
                 .onFailure { connection.close() }
         }
-        SignalingConnection.connect(Address("127.0.0.1", server.port), phoneDevice, resuming).use { phone(it); tv.await() }
+        SignalingConnection.connect(Address("127.0.0.1", server.port), phoneDevice).use { phone(it); tv.await() }
     }
+
+    private fun BlockingQueue<String>.next(): String = poll(10, TimeUnit.SECONDS)!!
+
+    /** Differs in the last bit, which takes the longest to notice. */
+    private fun wrong(pin: String) = (pin.toInt() xor (1 shl PIN_BITS - 1)).toString()
 
     @Test
     fun `pairing with the right PIN is remembered by both`() {
-        val pin = CompletableFuture<String>()
-        meet(pin) { phone ->
+        val pins = LinkedBlockingQueue<String>()
+        meet(pins) { phone ->
             assertEquals("TV", phone.peerName)
-            assertEquals(tvDevice.supported, phone.peerSupports)
-            assertTrue(phone.needsPairing)
+            assertEquals(listOf(CAN_CAST), phone.peerCan)
+            assertFalse(phone.prove())
             phone.requestPairing()
-            assertTrue(pin.await().matches(Regex("[0-9]{6}")))
-            assertTrue(phone.tryPin(pin.await()))
-        }.getOrThrow().let {
-            assertEquals("Phone", it.peerName)
-            assertEquals(phoneDevice.supported, it.peerSupports)
-        }
-        assertTrue(phoneKeys.keys["tv"]!!.contentEquals(tvKeys.keys["phone"]!!))
+            val pin = pins.next()
+            assertTrue(pin.matches(Regex("[0-9]{6}")))
+            assertTrue(phone.tryPin(pin))
+        }.getOrThrow().let { assertEquals("Phone", it.peerName) }
+        assertTrue(phoneKeys.keys["bb"]!!.contentEquals(tvKeys.keys["aa"]!!))
 
-        meet { phone ->
-            assertFalse(phone.needsPairing)
-            phone.prove()
-        }.getOrThrow()
+        meet { phone -> assertTrue(phone.prove()) }.getOrThrow()
     }
 
     @Test
     fun `three wrong PINs end the attempt and nothing is saved`() {
-        val pin = CompletableFuture<String>()
-        val result = meet(pin) { phone ->
+        val pins = LinkedBlockingQueue<String>()
+        val result = meet(pins) { phone ->
             phone.requestPairing()
-            val wrong = if (pin.await() == "000000") "000001" else "000000"
-            assertFalse(phone.tryPin(wrong))
-            assertFalse(phone.tryPin(wrong))
-            assertFailsWith<RejectedException> { phone.tryPin(wrong) }
+            assertFalse(phone.tryPin(wrong(pins.next())))
+            assertFalse(phone.tryPin(wrong(pins.next())))
+            assertFailsWith<RejectedException> { phone.tryPin(wrong(pins.next())) }
         }
         assertTrue(result.isFailure)
         assertTrue(phoneKeys.keys.isEmpty() && tvKeys.keys.isEmpty())
     }
 
     @Test
-    fun `a wrong PIN can be corrected`() {
-        val pin = CompletableFuture<String>()
-        meet(pin) { phone ->
+    fun `a wrong PIN can be corrected with a new one`() {
+        val pins = LinkedBlockingQueue<String>()
+        meet(pins) { phone ->
             phone.requestPairing()
-            assertFalse(phone.tryPin("x"))
-            assertTrue(phone.tryPin(pin.await()))
+            assertFalse(phone.tryPin(wrong(pins.next())))
+            assertTrue(phone.tryPin(pins.next()))
         }.getOrThrow()
     }
 
     @Test
-    fun `a sender with the wrong key is turned away`() {
+    fun `a sender with the wrong key has to pair again`() {
         pairBeforehand()
-        phoneKeys.keys["tv"] = ByteArray(32)
-        assertTrue(meet { assertFailsWith<RejectedException> { it.prove() } }.isFailure)
+        phoneKeys.keys["bb"] = ByteArray(32)
+        val pins = LinkedBlockingQueue<String>()
+        meet(pins) { phone ->
+            assertFalse(phone.prove())
+            phone.requestPairing()
+            assertTrue(phone.tryPin(pins.next()))
+        }.getOrThrow()
+        assertTrue(phoneKeys.keys["bb"]!!.contentEquals(tvKeys.keys["aa"]!!))
     }
 
     @Test
     fun `a sender that skips pairing is turned away`() {
-        assertTrue(meet { it.send(Message.Offer("let me in")); assertNull(runCatching { it.receive() }.getOrNull()) }.isFailure)
+        assertTrue(meet { assertFailsWith<IOException> { it.send(Message.Offer("let me in")) } }.isFailure)
     }
+
+    /** Lets the phone talk to something that says [replies] after its hello. */
+    private fun impostor(vararg replies: Step, phone: (SignalingConnection) -> Unit) = ServerSocket(0).use { fake ->
+        val done = CompletableFuture.runAsync {
+            fake.accept().use { socket ->
+                val input = DataInputStream(socket.getInputStream())
+                fun hear() = input.readNBytes(Integer.reverseBytes(input.readInt()))
+                hear()
+                socket.getOutputStream().write(frame(hello(KeyExchange().publicKey)))
+                replies.forEach {
+                    hear()
+                    socket.getOutputStream().write(frame(it))
+                }
+                input.read() // Until the phone hangs up.
+            }
+        }
+        SignalingConnection.connect(Address("127.0.0.1", fake.localPort), phoneDevice).use(phone)
+        done.await()
+    }
+
+    private fun hello(key: String, protocol: Int = PROTOCOL_VERSION) = Step.Hello(protocol, "bb", "TV", 0, listOf(CAN_CAST), key)
+
+    private fun frame(step: Step) = step.encode().toByteArray().let { littleEndian(it.size.toLong(), 4) + it }
 
     @Test
     fun `a receiver that only pretends to be paired is noticed`() {
         pairBeforehand()
-        java.net.ServerSocket(0).use { fake ->
-            CompletableFuture.runAsync {
-                fake.accept().let { socket ->
-                    val lines = socket.getInputStream().bufferedReader()
-                    fun say(message: Message) = socket.getOutputStream().write((message.encode() + "\n").toByteArray())
-                    lines.readLine()
-                    say(Message.Hello(PROTOCOL_VERSION, "TV", emptyList(), "tv", KeyExchange().publicKey, known = true))
-                    lines.readLine()
-                    say(Message.Proof("00".repeat(32)))
-                }
-            }
-            SignalingConnection.connect(Address("127.0.0.1", fake.localPort), phoneDevice).use {
-                assertFailsWith<RejectedException> { it.prove() }
-            }
+        impostor(Step.Proof("00".repeat(32))) { assertFailsWith<RejectedException> { it.prove() } }
+    }
+
+    @Test
+    fun `a receiver that doesn't know its own PIN is noticed`() {
+        impostor(Step.Pairing, Step.Commit("00".repeat(32)), Step.Reveal("00".repeat(32))) {
+            it.requestPairing()
+            assertFailsWith<RejectedException> { it.tryPin("123456") }
         }
-    }
-
-    @Test
-    fun `a receiver knows a returning sender from a new one`() {
-        pairBeforehand()
-        assertFalse(meet { it.prove() }.getOrThrow().isResuming)
-        val returning = meet(resuming = true) { it.prove() }.getOrThrow()
-        assertTrue(returning.isResuming)
-        assertEquals("phone", returning.peerId)
-    }
-
-    @Test
-    fun `a returning sender must still be paired`() {
-        pairBeforehand()
-        phoneKeys.keys["tv"] = ByteArray(32) { 8 }
-        assertTrue(meet(resuming = true) { runCatching { it.prove() } }.isFailure)
+        assertTrue(phoneKeys.keys.isEmpty())
     }
 
     @Test
@@ -173,10 +185,26 @@ class CoreTest {
         SignalingServer(tvDevice, 0).use { server ->
             val tv = CompletableFuture.supplyAsync { server.accept()!!.apply { authenticateSender { null } } }
             SignalingConnection.connect(Address("127.0.0.1", server.port), phoneDevice).use {
-                it.prove()
+                assertTrue(it.prove())
                 block(it, tv.await())
             }
         }
+    }
+
+    @Test
+    fun `a cast starts with what both support`() = connected { phone, tv ->
+        val asked = CompletableFuture.supplyAsync { tv.awaitCast() }
+        phone.startCast(resuming = true)
+        assertTrue(asked.await())
+        assertTrue(tv.isResuming)
+        assertEquals(phoneDevice.supported, tv.peerSupports)
+        assertEquals(tvDevice.supported, phone.peerSupports)
+    }
+
+    @Test
+    fun `a sender that came for something else isn't shown`() = connected { phone, tv ->
+        phone.send(Message.Pause(true))
+        assertFalse(tv.awaitCast())
     }
 
     @Test
@@ -192,42 +220,70 @@ class CoreTest {
     }
 
     @Test
-    fun `changed, repeated and unencrypted lines are refused`() {
+    fun `changed and repeated frames are refused`() {
         val secret = SessionSecret(ByteArray(32))
-        val send = secret.cipher("sender", ByteArray(32))
-        val first = send.encrypt("one")
-        val second = send.encrypt("two")
-        assertFalse(first.contains("one".toByteArray().toHex()))
-        fun receiver() = secret.cipher("sender", ByteArray(32))
+        val send = secret.cipher(Side.Caller, ByteArray(32))
+        val first = send.encrypt("one".toByteArray())
+        val second = send.encrypt("two".toByteArray())
+        fun receiver() = secret.cipher(Side.Caller, ByteArray(32))
         receiver().let {
-            assertEquals("one", it.decrypt(first))
-            assertEquals("two", it.decrypt(second))
+            assertEquals("one", it.decrypt(first).decodeToString())
+            assertEquals("two", it.decrypt(second).decodeToString())
         }
         assertFailsWith<IOException> { receiver().apply { decrypt(first) }.decrypt(first) }
         assertFailsWith<IOException> { receiver().decrypt(second) }
-        assertFailsWith<IOException> { receiver().decrypt((if (first[0] == '0') "1" else "0") + first.drop(1)) }
-        assertFailsWith<IOException> { receiver().decrypt(Message.Bye.encode()) }
-        assertFailsWith<IOException> { secret.cipher("receiver", ByteArray(32)).decrypt(first) }
+        assertFailsWith<IOException> { receiver().decrypt(first.clone().also { it[0] = (it[0] + 1).toByte() }) }
+        assertFailsWith<IOException> { receiver().decrypt(ByteArray(0)) }
+        assertFailsWith<IOException> { secret.cipher(Side.Answerer, ByteArray(32)).decrypt(first) }
+    }
+
+    /** pairing.rs in `src-tauri/link` has the same test, so that computers and phones keep understanding each other. */
+    @Test
+    fun `computers get the same results`() {
+        val secret = SessionSecret(ByteArray(32) { it.toByte() })
+        val key = ByteArray(32) { 7 }
+        assertEquals("fe0795c3117e404485faadf0e7b6319b494fc7bec672dc1e4323eadc6938f4e9", secret.proof(Side.Caller, key))
+        assertEquals("f962664528f77802ca5d6dbe6d5c16c85d82d3811ee53a97f6384328c8384584", secret.newPairingKey().toHex())
+        assertEquals(
+            "ed34288a1ca4713911190314c57d2829a31f8e365d5360e36ccde4ab18559067",
+            secret.commit(Side.Answerer, 1 shl 19, 19, ByteArray(32) { 9 }),
+        )
+        val cipher = secret.cipher(Side.Caller, key)
+        assertEquals(listOf("5f903907583f8e1d298dfe19e36dc5aa52284b", "ef6b307e5d447cedccab839c2104726e847b0b"), listOf("one", "two").map { cipher.encrypt(it.toByteArray()).toHex() })
     }
 
     @Test
     fun `a listener can't derive the secret and unusable keys are refused`() {
         val a = KeyExchange()
         val b = KeyExchange()
-        val pin = "123456".toByteArray()
-        val proof = a.agree(b.publicKey, "t").proof("sender", pin)
-        assertTrue(b.agree(a.publicKey, "t").checkProof("sender", pin, proof))
-        assertFalse(b.agree(a.publicKey, "changed").checkProof("sender", pin, proof))
-        assertFalse(KeyExchange().agree(a.publicKey, "t").checkProof("sender", pin, proof))
-        listOf("", "zz", "00", a.publicKey.dropLast(2)).forEach { assertFailsWith<IOException>(it) { a.agree(it, "t") } }
+        val key = ByteArray(32)
+        val said = "t".toByteArray()
+        val proof = a.agree(b.publicKey, said).proof(Side.Caller, key)
+        assertTrue(b.agree(a.publicKey, said).checkProof(Side.Caller, key, proof))
+        assertFalse(b.agree(a.publicKey, "changed".toByteArray()).checkProof(Side.Caller, key, proof))
+        assertFalse(KeyExchange().agree(a.publicKey, said).checkProof(Side.Caller, key, proof))
+        listOf("", "zz", "00", a.publicKey.dropLast(2)).forEach { assertFailsWith<IOException>(it) { a.agree(it, said) } }
+    }
+
+    @Test
+    fun `commitments bind to everything`() {
+        val secret = SessionSecret(ByteArray(32))
+        val nonce = randomBytes(32)
+        val commit = secret.commit(Side.Caller, 0b10, 1, nonce)
+        assertTrue(secret.checkCommit(Side.Caller, 0b10, 1, commit, nonce.toHex()))
+        assertFalse(secret.checkCommit(Side.Caller, 0b00, 1, commit, nonce.toHex()))
+        assertFalse(secret.checkCommit(Side.Answerer, 0b10, 1, commit, nonce.toHex()))
+        assertFalse(secret.checkCommit(Side.Caller, 0b110, 2, commit, nonce.toHex()))
+        assertFalse(SessionSecret(ByteArray(32) { 1 }).checkCommit(Side.Caller, 0b10, 1, commit, nonce.toHex()))
+        assertFalse(secret.checkCommit(Side.Caller, 0b10, 1, commit, "zz"))
     }
 
     @Test
     fun `junk connections do not stop the next real sender`() {
         SignalingServer(tvDevice, 0).use { server ->
             val accepted = CompletableFuture.supplyAsync { server.accept()!! }
-            listOf("GET / HTTP/1.1\n", Message.Hello(PROTOCOL_VERSION, "x", key = "junk").encode() + "\n").forEach { junk ->
-                Socket("127.0.0.1", server.port).use { it.getOutputStream().write(junk.toByteArray()) }
+            listOf("GET / HTTP/1.1\r\n\r\n".toByteArray(), frame(Step.Pairing), frame(hello("junk"))).forEach { junk ->
+                Socket("127.0.0.1", server.port).use { it.getOutputStream().write(junk) }
             }
             SignalingConnection.connect(Address("127.0.0.1", server.port), phoneDevice).use {
                 assertEquals("Phone", accepted.await().peerName)
@@ -236,26 +292,25 @@ class CoreTest {
     }
 
     @Test
-    fun `a version from before pairing is rejected with a reason`() {
-        SignalingServer(tvDevice, 0).use { server ->
-            CompletableFuture.runAsync { server.accept() }
-            Socket("127.0.0.1", server.port).use { socket ->
-                socket.getOutputStream().write(("""{"type":"hello","protocol":1,"name":"Old"}""" + "\n").toByteArray())
-                assertIs<Message.Reject>(decodeMessage(socket.getInputStream().bufferedReader().readLine()))
-            }
+    fun `another version is told so`() = ServerSocket(0).use { old ->
+        CompletableFuture.runAsync {
+            old.accept().getOutputStream().write(frame(hello(KeyExchange().publicKey, protocol = PROTOCOL_VERSION + 1)))
         }
+        val why = assertFailsWith<RejectedException> {
+            SignalingConnection.connect(Address("127.0.0.1", old.localPort), phoneDevice)
+        }
+        assertTrue("version" in why.message!!)
     }
 
     @Test
     fun `an endless message is refused`() {
         SignalingServer(tvDevice, 0).use { server ->
-            val tv = CompletableFuture.supplyAsync { server.accept()!! }
-            val phone = CompletableFuture.supplyAsync { SignalingConnection.connect(Address("127.0.0.1", server.port), phoneDevice) }
-            phone.await().use {
-                CompletableFuture.runAsync { runCatching { it.send(Message.Offer("a".repeat(400_000))) } }
-                assertFailsWith<IOException> { tv.await().receive() }
-                tv.await().close()
+            val accepted = CompletableFuture.supplyAsync { server.accept()!! }
+            Socket("127.0.0.1", server.port).use {
+                it.getOutputStream().write(byteArrayOf(-1, -1, -1, -1))
+                assertEquals(-1, it.apply { soTimeout = 3_000 }.getInputStream().read())
             }
+            SignalingConnection.connect(Address("127.0.0.1", server.port), phoneDevice).use { accepted.await() }
         }
     }
 

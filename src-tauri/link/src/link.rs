@@ -19,6 +19,7 @@ use crate::stop::Stop;
 use crate::store::Store;
 use crate::system::{computer_name, create_private, free_space, lock, unlock};
 use crate::transfer::{self, PATIENCE, Trouble};
+use crate::{FILES, TEXT};
 
 const SEARCH_EVERY: Duration = Duration::from_secs(5);
 const FORGET_AFTER: Duration = Duration::from_secs(20);
@@ -281,7 +282,7 @@ struct View {
 }
 
 struct Shared {
-    store: Store,
+    store: Arc<Store>,
     options: Options,
     name: String,
     /// The one it got, or 0 while it can't listen.
@@ -319,7 +320,7 @@ impl Link {
         let store =
             Store::open(&options.settings).map_err(|e| format!("The list of paired devices could not be opened: {e}"))?;
         let shared = Arc::new(Shared {
-            store,
+            store: Arc::new(store),
             name: clean_name(&options.name.clone().unwrap_or_else(computer_name)),
             options,
             port: AtomicU16::new(0),
@@ -351,6 +352,11 @@ impl Link {
         Ok(Link { shared, look })
     }
 
+    /// The devices that are paired, for a cast to use as well.
+    pub fn store(&self) -> Arc<Store> {
+        self.shared.store.clone()
+    }
+
     /// Where it listens, or 0 if it doesn't.
     pub fn port(&self) -> u16 {
         self.shared.port.load(SeqCst)
@@ -368,7 +374,8 @@ impl Link {
                 let _ = self.look.send(());
             }
             Command::Pair { id, name, address } => {
-                shared.run(move |shared, stop| shared.pair(Found { id, name, address }, &stop));
+                let with = Found { id, name, address, can: Vec::new() };
+                shared.run(move |shared, stop| shared.pair(with, &stop));
             }
             Command::Pin { pin } => {
                 let Ok(pin) = pin.parse() else { return };
@@ -473,13 +480,7 @@ impl Shared {
     }
 
     fn me(&self) -> Hello {
-        Hello {
-            id: self.store.get(|s| s.id.clone()),
-            name: self.name.clone(),
-            port: self.port.load(SeqCst),
-            can: vec!["text".into(), "files".into()],
-            ..Default::default()
-        }
+        Hello::of_computer(&self.store, &self.name, self.port.load(SeqCst))
     }
 
     // Finding and being found
@@ -533,7 +534,8 @@ impl Shared {
                 continue;
             }
             self.edit(|v| v.cannot_be_found.clear());
-            let who = Answer { id: self.store.get(|s| s.id.clone()), name: self.name.clone(), port };
+            let Hello { id, name, can, .. } = self.me();
+            let who = Answer { id, name, port, can };
             if let Err(e) = discovery::answer(&who, &stop) {
                 eprintln!("link: can't be found: {e}");
                 let text = "Other devices can't find this one by themselves. Type its address there instead.";
@@ -614,8 +616,8 @@ impl Shared {
             _ => String::new(),
         };
         match new_key? {
-            Some(key) => self.store.pair(&id, &name, &address, &key)?,
-            None => self.store.met(&id, &name, &address),
+            Some(key) => self.store.pair(&c.peer, &address, &key)?,
+            None => self.store.met(&c.peer, &address),
         }
         drop(slot);
         self.send_state();
@@ -704,15 +706,18 @@ impl Shared {
         let mut c = self.call(&with.id, &[with.address.clone()], stop)?;
         let (id, name) = (c.peer.id.clone(), c.peer.name.clone());
         self.edit(|v| v.pairing.iter_mut().for_each(|p| p.state.name = name.clone()));
+        if !exchanges(&c.peer.can) {
+            return Err(Error::Rejected(format!("{name} can only show casts for now. Pair with it on the Cast page.")));
+        }
         let address = c.address().map(|a| a.to_string()).unwrap_or_default();
         if let Some(key) = self.store.get(|s| s.key_for(&id))
             && c.prove(&key)?
         {
-            self.store.met(&id, &name, &address);
+            self.store.met(&c.peer, &address);
             return Ok(id);
         }
         let key = c.pair(|wrong, check_open| self.ask_pin(&name, wrong, stop, check_open))?;
-        self.store.pair(&id, &name, &address, &key)?;
+        self.store.pair(&c.peer, &address, &key)?;
         Ok(id)
     }
 
@@ -908,7 +913,7 @@ impl Shared {
     }
 
     fn send_text(&self, item: &Item, text: &str, stop: &Stop) -> Result<(), Trouble> {
-        let mut c = self.reach(item, "text", stop)?;
+        let mut c = self.reach(item, TEXT, stop)?;
         self.change(&item.id, |i| i.status = Status::Moving);
         c.send(&Message::Text { id: item.id.clone(), text: text.into() })?;
         let since = Instant::now();
@@ -930,7 +935,7 @@ impl Shared {
                 (*files, *size) = (count, total);
             }
         });
-        let mut c = self.reach(item, "files", stop)?;
+        let mut c = self.reach(item, FILES, stop)?;
         c.allow(PATIENCE)?;
         self.change(&item.id, |i| i.status = Status::Waiting);
         let mut progress = self.progress(&item.id);
@@ -1100,7 +1105,7 @@ impl Shared {
     /// Connects to a paired device, wherever it is now.
     fn reach(&self, item: &Item, to_take: &str, stop: &Stop) -> Result<Connection, Trouble> {
         let c = self.connect(&item.device, &item.name, stop)?;
-        if !c.peer.can.iter().any(|can| can == to_take) {
+        if !c.peer.can(to_take) {
             return Err(Error::Rejected(format!("{} can't receive {to_take}.", item.name)).into());
         }
         Ok(c)
@@ -1130,7 +1135,7 @@ impl Shared {
         if !c.prove(&key)? {
             return Err(again());
         }
-        self.store.met(id, &c.peer.name, &c.address().map(|a| a.to_string()).unwrap_or_default());
+        self.store.met(&c.peer, &c.address().map(|a| a.to_string()).unwrap_or_default());
         Ok(c)
     }
 
@@ -1185,17 +1190,17 @@ impl Shared {
         self.send_state();
     }
 
-    /// The ones on the network, and then the other paired ones.
+    /// The ones on the network, and then the other paired ones. Not those that only show casts.
     fn devices(&self) -> Vec<DeviceState> {
         let mut all: BTreeMap<_, _> = self.store.get(|s| {
             let state = |(id, d): (&String, &crate::store::Device)| {
                 let (name, address) = (d.name.clone(), d.address.clone());
                 (id.clone(), DeviceState { id: id.clone(), name, address, here: false, paired: true, always_accept: d.always_accept })
             };
-            s.devices.iter().map(state).collect()
+            s.devices.iter().filter(|(_, d)| exchanges(&d.can)).map(state).collect()
         });
-        for (id, (f, _)) in &*self.seen.lock().unwrap() {
-            let Found { id, name, address } = Found { id: id.clone(), ..f.clone() };
+        for (f, _) in self.seen.lock().unwrap().values().filter(|(f, _)| exchanges(&f.can)) {
+            let Found { id, name, address, .. } = f.clone();
             let known = all.get(&id);
             let (paired, always_accept) = (known.is_some(), known.is_some_and(|d| d.always_accept));
             all.insert(id.clone(), DeviceState { id, name, address, here: true, paired, always_accept });
@@ -1225,6 +1230,11 @@ impl Shared {
         };
         (self.on_event)(Event::State { state });
     }
+}
+
+/// Whether a device takes text or files. One that said nothing yet may.
+fn exchanges(can: &[String]) -> bool {
+    can.is_empty() || can.iter().any(|can| can == TEXT || can == FILES)
 }
 
 /// Holds the place of the device that is pairing.
