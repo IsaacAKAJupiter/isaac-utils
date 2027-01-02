@@ -203,6 +203,28 @@ mod tests {
         assert!(open.open(&second).is_none());
     }
 
+    /// CoreTest.kt in `companion/core` has the same test, so that computers and phones keep understanding each other.
+    #[test]
+    fn phones_get_the_same_results() {
+        let secret = Secret(std::array::from_fn(|i| i as u8));
+        let key = [7; 32];
+        assert_eq!(
+            secret.proof(Side::Caller, &key),
+            "fe0795c3117e404485faadf0e7b6319b494fc7bec672dc1e4323eadc6938f4e9"
+        );
+        assert_eq!(
+            hex::encode(secret.new_pairing_key()),
+            "f962664528f77802ca5d6dbe6d5c16c85d82d3811ee53a97f6384328c8384584"
+        );
+        assert_eq!(
+            secret.commit(Side::Answerer, 1 << 19, 19, &[9; 32]),
+            "ed34288a1ca4713911190314c57d2829a31f8e365d5360e36ccde4ab18559067"
+        );
+        let mut cipher = secret.cipher(Side::Caller, &key);
+        let sealed = [&b"one"[..], b"two"].map(|text| hex::encode(cipher.seal(text)));
+        assert_eq!(sealed, ["5f903907583f8e1d298dfe19e36dc5aa52284b", "ef6b307e5d447cedccab839c2104726e847b0b"]);
+    }
+
     #[test]
     fn pins_fit() {
         assert!((0..1000).all(|_| new_pin() < 1_000_000));

@@ -88,7 +88,7 @@
         </form>
         <p class="text-xs mt-1" aria-live="polite">
             {cast.pin.wrong
-                ? 'That PIN was wrong. Try again.'
+                ? 'That PIN was wrong. It shows a new one now.'
                 : 'You only need to do this once.'}
         </p>
     {:else}

@@ -10,14 +10,14 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use link::{CAST, Connection, Found, Hello, Stop, computer_name, discover};
+
 use crate::cast::{End, Watcher, cast};
-use crate::discovery::{Found, discover};
 use crate::live::{Choices, Live};
 use crate::quality::{Limits, Quality};
 use crate::settings::Store;
-use crate::signaling::{Error, Signaling};
-use crate::stop::Stop;
-use crate::system::{self, OnlyOne, Screens, pc_name};
+use crate::signaling::{self, Error};
+use crate::system::{self, Screens};
 
 const SEARCH_EVERY: Duration = Duration::from_secs(5);
 const FORGET_AFTER: Duration = Duration::from_secs(20);
@@ -76,8 +76,6 @@ pub enum Event {
     Thumbnails {
         images: BTreeMap<String, String>,
     },
-    /// The user started the separate app, which leaves it to this one.
-    Open,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -185,9 +183,9 @@ enum Refusal {
     Error(Error),
 }
 
-impl From<Error> for Refusal {
-    fn from(e: Error) -> Self {
-        Refusal::Error(e)
+impl<E: Into<Error>> From<E> for Refusal {
+    fn from(e: E) -> Self {
+        Refusal::Error(e.into())
     }
 }
 
@@ -199,12 +197,14 @@ enum Job {
 
 struct Shared {
     store: Arc<Store>,
+    /// The ones that are paired, also for other things than casting.
+    devices: Arc<link::Store>,
     screens: Screens,
     live: Arc<Live>,
     limits: Limits,
     view: Mutex<View>,
     seen: Mutex<HashMap<String, (Found, Instant)>>,
-    typed: Mutex<Option<Sender<String>>>,
+    typed: Mutex<Option<Sender<u32>>>,
     quit: Stop,
     making_thumbnails: AtomicBool,
     on_event: Box<dyn Fn(Event) + Send + Sync>,
@@ -215,18 +215,15 @@ pub struct Caster {
     shared: Arc<Shared>,
     jobs: Sender<Job>,
     threads: Vec<JoinHandle<()>>,
-    _only_one: OnlyOne,
 }
 
 impl Caster {
     /// Carries on with sound that was on last time. The error is meant for the user.
-    pub fn new(settings: &Path, on_event: impl Fn(Event) + Send + Sync + 'static) -> Result<Caster, String> {
-        let on_event = Arc::new(on_event);
-        let to = on_event.clone();
-        let only_one = OnlyOne::new(move || to(Event::Open)).ok_or(
-            "Isaac's Simple Screencast is already running on its own. Right-click its icon near the clock and quit it, \
-             then try again.",
-        )?;
+    pub fn new(
+        settings: &Path,
+        devices: Arc<link::Store>,
+        on_event: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<Caster, String> {
         let store = Arc::new(Store::open(settings).map_err(|e| format!("The cast settings could not be opened: {e}"))?);
         let choices =
             store.get(|s| Choices { paused: false, sound: !s.muted, monitor: s.monitor.clone(), quality: s.quality });
@@ -236,6 +233,7 @@ impl Caster {
         let shared = Arc::new(Shared {
             screens: Screens::new(&store, &live),
             store,
+            devices,
             live,
             limits: Limits::default(),
             view: Mutex::default(),
@@ -243,11 +241,12 @@ impl Caster {
             typed: Mutex::default(),
             quit: Stop::default(),
             making_thumbnails: AtomicBool::new(false),
-            on_event: Box::new(move |event| on_event(event)),
+            on_event: Box::new(on_event),
         });
-        let sound_on = shared.store.get(|s| {
-            let r = s.receivers.get(&s.sound_on)?;
-            Some(Found { id: s.sound_on.clone(), name: r.name.clone(), address: r.address.clone() })
+        let id = shared.store.get(|s| s.sound_on.clone());
+        let sound_on = shared.devices.get(|s| {
+            let d = s.devices.get(&id)?;
+            Some(Found { id, name: d.name.clone(), address: d.address.clone(), can: d.can.clone() })
         });
         if let Some(to) = sound_on {
             let _ = jobs.send(Job::Start { to, picture: false, asked: false });
@@ -271,7 +270,7 @@ impl Caster {
                 }
             }
         }));
-        Ok(Caster { shared, jobs, threads, _only_one: only_one })
+        Ok(Caster { shared, jobs, threads })
     }
 
     pub fn obey(&self, command: Command) {
@@ -279,10 +278,12 @@ impl Caster {
         match command {
             Command::State => shared.send_state(),
             Command::Start { id, name, address, picture } => {
-                let _ = self.jobs.send(Job::Start { to: Found { id, name, address }, picture, asked: true });
+                let to = Found { id, name, address, can: Vec::new() };
+                let _ = self.jobs.send(Job::Start { to, picture, asked: true });
             }
             Command::Stop => drop(self.jobs.send(Job::Stop)),
             Command::Pin { pin } => {
+                let Ok(pin) = pin.parse() else { return };
                 if let Some(to) = shared.typed.lock().unwrap().take() {
                     let _ = to.send(pin);
                 }
@@ -405,14 +406,13 @@ impl Shared {
 
     /// Tries each address the receiver may have. Sets `worked` if anything got through.
     fn cast_once(&self, stop: &Stop, picture: bool, asked: bool, worked: &mut bool) -> Result<End, Refusal> {
-        let mut last = Refusal::Error(Error::Broken("it has no address".into()));
+        let mut last = Error::Broken("it has no address".into()).into();
         for address in self.addresses() {
             match self.connect(stop, &address, picture, asked) {
-                Ok(signaling) => {
-                    stop.closes(None); // From here on, stopping first tells the receiver.
+                Ok((c, supported)) => {
                     let watcher =
-                        Watching { shared: self, receiver: signaling.peer.id.clone(), worked: AtomicBool::new(false) };
-                    let end = cast(stop, signaling, picture.then_some(&self.screens), &self.live, &watcher);
+                        Watching { shared: self, receiver: c.peer.id.clone(), worked: AtomicBool::new(false) };
+                    let end = cast(stop, c, supported, picture.then_some(&self.screens), &self.live, &watcher);
                     *worked = watcher.worked.into_inner();
                     return Ok(end);
                 }
@@ -434,47 +434,51 @@ impl Shared {
         all
     }
 
-    fn connect(&self, stop: &Stop, address: &str, picture: bool, asked: bool) -> Result<Signaling, Refusal> {
-        let own_id = self.store.get(|s| s.id.clone());
-        let mut s = Signaling::connect(address, &pc_name(), &own_id, !asked, stop)?;
-        let (id, name) = (s.peer.id.clone(), s.peer.name.clone());
+    /// Also returns what the receiver can show.
+    fn connect(
+        &self,
+        stop: &Stop,
+        address: &str,
+        picture: bool,
+        asked: bool,
+    ) -> Result<(Connection, Vec<Quality>), Refusal> {
+        let mut c = Connection::call(address, Hello::of_computer(&self.devices, &computer_name(), 0), stop)?;
+        let (id, name) = (c.peer.id.clone(), c.peer.name.clone());
         let wanted = self.view.lock().unwrap().on.id.clone();
         if !wanted.is_empty() && wanted != id {
             return Err(Error::Broken("another device has that address now".into()).into());
         }
-        let key = self.store.get(|s| s.key_for(&id)).filter(|_| s.is_known);
-        match key {
-            Some(key) => s.prove(&key)?,
-            None if !asked => return Err(Refusal::NeedsPairing),
-            None => {
-                let key = self.pair(stop, &mut s)?;
-                self.store.change(|s| s.pair(&id, &name, &key)).map_err(Error::from)?;
-            }
+        if !c.peer.can(CAST) {
+            return Err(Error::Rejected(format!("{name} can't show a cast.")).into());
         }
-        self.store.change(|s| {
-            let r = s.receivers.entry(id.clone()).or_default();
-            (r.name, r.address) = (name.clone(), address.into());
-            if !picture {
-                s.sound_on = id.clone();
-            }
-        });
-        self.edit(|v| v.on = Found { id, name, address: address.into() });
-        Ok(s)
+        let address = c.address().map(|a| a.to_string()).unwrap_or_default();
+        let is_known = match self.devices.get(|s| s.key_for(&id)) {
+            Some(key) => c.prove(&key)?,
+            None => false,
+        };
+        if is_known {
+            self.devices.met(&c.peer, &address);
+        } else if asked {
+            let key = c.pair(|wrong, check_open| self.ask_pin(stop, &name, wrong, check_open))?;
+            self.devices.pair(&c.peer, &address, &key).map_err(Error::from)?;
+        } else {
+            return Err(Refusal::NeedsPairing);
+        }
+        if !picture {
+            self.store.change(|s| s.sound_on = id.clone());
+        }
+        let supported = signaling::ask(&mut c, !asked)?;
+        self.edit(|v| v.on = Found { id, name, address, can: Vec::new() });
+        Ok((c, supported))
     }
 
-    fn pair(&self, stop: &Stop, s: &mut Signaling) -> Result<[u8; 32], Error> {
-        s.request_pairing()?;
-        let mut wrong = false;
-        loop {
-            let pin = self.ask_pin(stop, &s.peer.name, wrong)?;
-            if let Some(key) = s.try_pin(&pin)? {
-                return Ok(key);
-            }
-            wrong = true;
-        }
-    }
-
-    fn ask_pin(&self, stop: &Stop, receiver: &str, wrong: bool) -> Result<String, Error> {
+    fn ask_pin(
+        &self,
+        stop: &Stop,
+        receiver: &str,
+        wrong: bool,
+        check_open: &mut dyn FnMut() -> Result<(), link::Error>,
+    ) -> Result<u32, link::Error> {
         let (to, typed) = channel();
         *self.typed.lock().unwrap() = Some(to);
         self.edit(|v| v.pin = Some(PinState { receiver: receiver.into(), wrong }));
@@ -484,10 +488,14 @@ impl Shared {
                 break Ok(pin);
             }
             if stop.is_stopped() {
-                break Err(Error::Broken("stopped".into()));
+                break Err(link::Error::Broken("stopped".into()));
             }
             if since.elapsed() > PIN_TIMEOUT {
-                break Err(Error::Rejected(format!("Nobody typed the PIN. Pick {receiver} again to get a new one.")));
+                let text = format!("Nobody typed the PIN. Pick {receiver} again to get a new one.");
+                break Err(link::Error::Rejected(text));
+            }
+            if let Err(e) = check_open() {
+                break Err(e);
             }
         };
         *self.typed.lock().unwrap() = None;
@@ -499,15 +507,15 @@ impl Shared {
     fn search(self: &Arc<Self>) {
         while !self.quit.is_stopped() {
             if self.view.lock().unwrap().phase != Phase::Casting {
-                let found = discover(Duration::from_secs(2), |f| {
+                discover(Duration::from_secs(2), |f| {
+                    if !f.can(CAST) {
+                        return;
+                    }
                     let old = self.seen.lock().unwrap().insert(f.id.clone(), (f.clone(), Instant::now()));
                     if old.is_none_or(|(old, _)| old != f) {
                         self.live.show();
                     }
                 });
-                if let Err(e) = found {
-                    eprintln!("cast: could not search: {e}");
-                }
                 let mut seen = self.seen.lock().unwrap();
                 let before = seen.len();
                 seen.retain(|_, (_, at)| at.elapsed() < FORGET_AFTER);
@@ -521,17 +529,16 @@ impl Shared {
 
     /// The ones on the network, and then the ones paired before.
     fn receivers(&self) -> Vec<ReceiverState> {
-        let mut all: BTreeMap<_, _> = self.store.get(|s| {
-            let state = |(id, r): (&String, &crate::settings::Receiver)| {
-                let paired = s.is_paired(id);
-                let (name, address) = (r.name.clone(), r.address.clone());
-                (id.clone(), ReceiverState { id: id.clone(), name, address, here: false, paired })
+        let mut all: BTreeMap<_, _> = self.devices.get(|s| {
+            let state = |(id, d): (&String, &link::Device)| {
+                let (name, address) = (d.name.clone(), d.address.clone());
+                (id.clone(), ReceiverState { id: id.clone(), name, address, here: false, paired: true })
             };
-            s.receivers.iter().map(state).collect()
+            s.devices.iter().filter(|(_, d)| d.can(CAST)).map(state).collect()
         });
         for (id, (f, _)) in &*self.seen.lock().unwrap() {
             let paired = all.get(id).is_some_and(|r| r.paired);
-            let Found { id, name, address } = f.clone();
+            let Found { id, name, address, .. } = f.clone();
             all.insert(id.clone(), ReceiverState { id, name, address, here: true, paired });
         }
         let mut all: Vec<_> = all.into_values().collect();

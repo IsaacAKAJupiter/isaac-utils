@@ -3,8 +3,10 @@ package dev.screencast.core
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.modules.SerializersModule
+import kotlinx.serialization.modules.polymorphic
 
-const val PROTOCOL_VERSION = 2
+const val PROTOCOL_VERSION = 3
 
 /** How long a sender keeps trying to get a lost cast back. */
 const val RECONNECT_MS = 60_000L
@@ -12,40 +14,63 @@ const val RECONNECT_MS = 60_000L
 /** Below 32768, because Android lends higher ports to any app that opens a connection. */
 const val DEFAULT_PORT = 27800
 
-/**
- * Everything a sender and receiver say to each other while setting up a cast.
- * Each message is one JSON object, so a TV web page can speak the same protocol later.
- */
+/** A device that can show a cast, or play its sound. */
+const val CAN_CAST = "cast"
+
+/** What devices say before the connection is encrypted. */
 @Serializable
-sealed interface Message {
+internal sealed interface Step {
     @Serializable @SerialName("hello")
     data class Hello(
-        val protocol: Int,
-        val name: String,
-        /** What this device can send or show. */
-        val supported: List<Quality> = emptyList(),
+        val protocol: Int = 0,
         val id: String = "",
+        val name: String = "",
+        /** Where this device answers others, or 0. */
+        val port: Int = 0,
+        /** What it can do, such as [CAN_CAST]. */
+        val can: List<String> = emptyList(),
         /** For agreeing on a secret. New for every connection. */
         val key: String = "",
-        /** From the receiver: whether it remembers pairing with this sender. */
-        val known: Boolean = false,
-        /** From the sender: whether it wants to carry on a cast that lost its connection. */
-        val resuming: Boolean = false,
-    ) : Message
+    ) : Step
 
-    @Serializable @SerialName("reject")
-    data class Reject(val reason: String) : Message
-
-    /** From the sender, asks to pair. From the receiver, says its PIN is showing. */
-    @Serializable @SerialName("pairing")
-    data object Pairing : Message
-
-    /** Shows knowledge of the PIN or pairing key without giving it away. */
+    /** Shows that it has the pairing key without giving it away. */
     @Serializable @SerialName("proof")
-    data class Proof(val value: String) : Message
+    data class Proof(val value: String) : Step
 
+    /** The answerer doesn't know the caller, or has another key for it. */
+    @Serializable @SerialName("not-paired")
+    data object NotPaired : Step
+
+    /** From the caller, asks to pair. From the answerer, says its PIN is showing. */
+    @Serializable @SerialName("pairing")
+    data object Pairing : Step
+
+    @Serializable @SerialName("commit")
+    data class Commit(val value: String) : Step
+
+    @Serializable @SerialName("reveal")
+    data class Reveal(val value: String) : Step
+
+    /** The answerer shows a new one. */
     @Serializable @SerialName("wrong-pin")
-    data object WrongPin : Message
+    data object WrongPin : Step
+
+    /** The reason is meant for the user. */
+    @Serializable @SerialName("reject")
+    data class Reject(val reason: String) : Step
+}
+
+/** What paired devices say to each other. */
+@Serializable
+sealed interface Message {
+    /** From the sender, asks to cast. From the receiver, says that it may. */
+    @Serializable @SerialName("cast")
+    data class Cast(
+        /** Carries on a cast that lost its connection. */
+        val resuming: Boolean = false,
+        /** What this device can send or show. */
+        val supported: List<Quality> = emptyList(),
+    ) : Message
 
     @Serializable @SerialName("offer")
     data class Offer(val sdp: String) : Message
@@ -66,9 +91,22 @@ sealed interface Message {
 
     @Serializable @SerialName("bye")
     data object Bye : Message
+
+    /** From a newer version, or for something that this one doesn't do. */
+    @Serializable @SerialName("unknown")
+    data object Unknown : Message
 }
 
-private val json = Json { ignoreUnknownKeys = true }
+private val json = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    serializersModule = SerializersModule {
+        polymorphic(Message::class) { defaultDeserializer { Message.Unknown.serializer() } }
+    }
+}
+
+internal fun Step.encode(): String = json.encodeToString(Step.serializer(), this)
+internal fun decodeStep(text: String): Step = json.decodeFromString(Step.serializer(), text)
 
 fun Message.encode(): String = json.encodeToString(Message.serializer(), this)
 fun decodeMessage(text: String): Message = json.decodeFromString(Message.serializer(), text)

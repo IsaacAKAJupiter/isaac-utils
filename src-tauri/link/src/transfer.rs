@@ -235,6 +235,6 @@ pub fn end(c: &mut Connection, id: &str, why: &Trouble, me: &str, cancelled: boo
         _ => return,
     };
     if c.send(&Message::Ended { id: id.into(), reason }).is_ok() {
-        c.hang_up();
+        c.hang_up(Duration::from_secs(5));
     }
 }

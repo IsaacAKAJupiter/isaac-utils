@@ -1,22 +1,17 @@
 //! A stand-in for the phone, which does what the companion app does when someone casts to it.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::{IpAddr, Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::mpsc::{Receiver as Inbox, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
-use hmac::{Hmac, Mac};
-use p256::ecdh::EphemeralSecret;
-use p256::elliptic_curve::Generate;
-use p256::pkcs8::{DecodePublicKey, EncodePublicKey};
+use link::{CAST, Connection, Hello, Stop};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use str0m::change::SdpOffer;
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, Input, Output, Rtc};
+
+pub const ID: &str = "7e57";
 
 #[derive(Debug, PartialEq)]
 pub enum Heard {
@@ -29,7 +24,6 @@ pub enum Heard {
 
 pub struct Receiver {
     pub address: String,
-    pub pin: &'static str,
     heard: Inbox<Heard>,
     shared: Arc<Shared>,
 }
@@ -37,8 +31,11 @@ pub struct Receiver {
 #[derive(Default)]
 struct Shared {
     /// What it shares with the sender it's paired with.
-    key: Mutex<Option<[u8; 32]>>,
-    line: Mutex<Option<Line>>,
+    key: Mutex<Option<Vec<u8>>>,
+    /// The one it shows.
+    pin: Mutex<String>,
+    /// Takes what to send, and nothing to hang up.
+    line: Mutex<Option<Sender<Option<Value>>>>,
 }
 
 impl Receiver {
@@ -47,14 +44,18 @@ impl Receiver {
         let address = listener.local_addr().unwrap().to_string();
         let (to, heard) = channel();
         let shared = Arc::new(Shared::default());
-        let (its, pin) = (shared.clone(), "123456");
+        let its = shared.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 // It ends whenever the sender hangs up.
-                let _ = serve(stream.unwrap(), &its, pin, &to);
+                let _ = serve(stream.unwrap(), &its, &to);
             }
         });
-        Receiver { address, pin, heard, shared }
+        Receiver { address, heard, shared }
+    }
+
+    pub fn pin(&self) -> String {
+        self.shared.pin.lock().unwrap().clone()
     }
 
     pub fn wait(&self, what: &str, right: impl Fn(&Heard) -> bool) {
@@ -85,7 +86,7 @@ impl Receiver {
     }
 
     pub fn hang_up(&self) {
-        let _ = self.shared.line.lock().unwrap().as_ref().unwrap().stream.shutdown(Shutdown::Both);
+        let _ = self.shared.line.lock().unwrap().as_ref().unwrap().send(None);
     }
 
     pub fn forget_pairing(&self) {
@@ -93,116 +94,53 @@ impl Receiver {
     }
 
     fn send(&self, message: Value) {
-        self.shared.line.lock().unwrap().as_mut().unwrap().send(&message);
+        self.shared.say(message);
     }
 }
 
-struct Cipher(Aes256Gcm, u64);
-
-impl Cipher {
-    fn nonce(&mut self) -> Nonce<aes_gcm::aead::consts::U12> {
-        let mut nonce = [0; 12];
-        nonce[..8].copy_from_slice(&self.1.to_le_bytes());
-        self.1 += 1;
-        nonce.into()
+impl Shared {
+    fn say(&self, message: Value) {
+        let _ = self.line.lock().unwrap().as_ref().unwrap().send(Some(message));
     }
 }
 
-struct Line {
-    stream: TcpStream,
-    cipher: Option<Cipher>,
-}
-
-impl Line {
-    fn send(&mut self, message: &Value) -> String {
-        let text = message.to_string();
-        let line = match &mut self.cipher {
-            Some(cipher) => {
-                let nonce = cipher.nonce();
-                hex::encode(cipher.0.encrypt(&nonce, text.as_bytes()).unwrap())
-            }
-            None => text.clone(),
-        };
-        let _ = self.stream.write_all(format!("{line}\n").as_bytes());
-        text
+fn serve(stream: TcpStream, shared: &Arc<Shared>, heard: &Sender<Heard>) -> Result<(), link::Error> {
+    let me = Hello { id: ID.into(), name: "Test TV".into(), can: vec![CAST.into()], ..Default::default() };
+    let mut c = Connection::answer(stream, me, &Stop::default())?;
+    let key = shared.key.lock().unwrap().clone();
+    let new = c.authenticate(key, |pin| {
+        *shared.pin.lock().unwrap() = pin.into();
+        Ok(())
+    })?;
+    if let Some(key) = new {
+        *shared.key.lock().unwrap() = Some(key.into());
     }
-}
+    let soon = Duration::from_secs(5);
+    let asked: Value = c.receive_as(soon)?;
+    assert_eq!(asked["type"], "cast");
+    c.send(&json!({ "type": "cast", "supported": [{ "longSide": 1920, "fps": 60 }] }))?;
+    let _ = heard.send(Heard::LetIn { resuming: asked["resuming"] == true });
 
-fn mac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).unwrap();
-    parts.iter().for_each(|part| mac.update(part));
-    mac.finalize().into_bytes().into()
-}
-
-fn read(reader: &mut BufReader<TcpStream>, cipher: &mut Option<Cipher>) -> Option<(Value, String)> {
-    let mut line = String::new();
-    reader.read_line(&mut line).ok().filter(|&n| n > 0)?;
-    let line = line.trim_end().to_owned();
-    let text = match cipher {
-        Some(cipher) => {
-            let nonce = cipher.nonce();
-            String::from_utf8(cipher.0.decrypt(&nonce, hex::decode(&line).unwrap().as_slice()).unwrap()).unwrap()
-        }
-        None => line.clone(),
-    };
-    Some((serde_json::from_str(&text).unwrap(), line))
-}
-
-/// Returns nothing once the connection ends.
-fn serve(stream: TcpStream, shared: &Arc<Shared>, pin: &str, heard: &Sender<Heard>) -> Option<()> {
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let mut line = Line { stream, cipher: None };
-    let (hello, theirs) = read(&mut reader, &mut None)?;
-    let private = EphemeralSecret::generate();
-    let public = private.public_key().to_public_key_der().unwrap();
-    let paired = *shared.key.lock().unwrap();
-    let mine = line.send(&json!({
-        "type": "hello", "protocol": 2, "name": "Test TV", "id": "test-tv", "known": paired.is_some(),
-        "key": hex::encode(public.as_bytes()), "supported": [{ "longSide": 1920, "fps": 60 }],
-    }));
-    let key = p256::PublicKey::from_public_key_der(&hex::decode(hello["key"].as_str()?).unwrap()).unwrap();
-    let transcript = Sha256::digest(format!("{theirs}\n{mine}"));
-    let secret = mac(private.diffie_hellman(&key).raw_secret_bytes(), &[&transcript]);
-    let derive = |purpose: &str, input: &[u8]| mac(&secret, &[purpose.as_bytes(), &[0], input]);
-
-    let (mut expected, mut pairing) = (paired.map(|key| key.to_vec()), false);
-    let key = loop {
-        let (message, _) = read(&mut reader, &mut None)?;
-        match message["type"].as_str()? {
-            "pairing" => {
-                (expected, pairing) = (Some(pin.as_bytes().to_vec()), true);
-                line.send(&json!({ "type": "pairing" }));
-            }
-            "proof" => {
-                let shared = expected.as_ref()?;
-                if message["value"] != hex::encode(derive("proof-sender", shared)) {
-                    line.send(&json!({ "type": "wrong-pin" }));
-                    continue;
-                }
-                line.send(&json!({ "type": "proof", "value": hex::encode(derive("proof-receiver", shared)) }));
-                break if pairing { derive("pairing", &[]) } else { paired? };
-            }
-            other => panic!("unexpected {other}"),
-        }
-    };
-    *shared.key.lock().unwrap() = Some(key);
-    let cipher = |purpose| Some(Cipher(Aes256Gcm::new(&derive(purpose, &key).into()), 0));
-    line.cipher = cipher("cipher-receiver");
-    let mut decrypt = cipher("cipher-sender");
-    let _ = heard.send(Heard::LetIn { resuming: hello["resuming"] == true });
+    let (line, to_say) = channel();
     *shared.line.lock().unwrap() = Some(line);
-
     let (to, offers) = channel();
     let (its, tell) = (shared.clone(), heard.clone());
     std::thread::spawn(move || watch(offers, &its, &tell));
     loop {
-        let (message, _) = read(&mut reader, &mut decrypt)?;
-        match message["type"].as_str()? {
-            "offer" => to.send(message["sdp"].as_str()?.to_owned()).unwrap(),
+        for message in to_say.try_iter() {
+            let Some(message) = message else { return Ok(()) };
+            c.send(&message)?;
+        }
+        if !c.has_news(Duration::from_millis(10))? {
+            continue;
+        }
+        let message: Value = c.receive_as(soon)?;
+        match message["type"].as_str().unwrap() {
+            "offer" => to.send(message["sdp"].as_str().unwrap().to_owned()).unwrap(),
             "pause" => drop(heard.send(Heard::Pause(message["on"] == true))),
             "bye" => {
                 let _ = heard.send(Heard::Bye);
-                return None;
+                return Ok(());
             }
             _ => {}
         }
@@ -221,7 +159,7 @@ fn watch(offers: Inbox<String>, shared: &Shared, heard: &Sender<Heard>) {
     rtc.add_local_candidate(Candidate::host(address, "udp").unwrap());
     let answer = rtc.sdp_api().accept_offer(SdpOffer::from_sdp_string(&offer).unwrap()).unwrap();
     let answer = json!({ "type": "answer", "sdp": answer.to_sdp_string() });
-    shared.line.lock().unwrap().as_mut().unwrap().send(&answer);
+    shared.say(answer);
 
     let mut picture = None;
     let mut buffer = [0; 2000];

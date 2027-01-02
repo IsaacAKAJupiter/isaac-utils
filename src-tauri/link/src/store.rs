@@ -9,6 +9,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::connection::Hello;
 use crate::pairing::random;
 use crate::system::{create_private, lock, unlock};
 
@@ -34,6 +35,8 @@ pub struct Device {
     pub name: String,
     /// The last one that worked, with its port.
     pub address: String,
+    /// What it can do, such as `TEXT`.
+    pub can: Vec<String>,
     /// Takes files from it without asking.
     pub always_accept: bool,
     /// Only this user can unlock it on Windows, or read it elsewhere.
@@ -45,6 +48,12 @@ pub struct Device {
 impl Default for Saved {
     fn default() -> Self {
         Saved { id: hex::encode(random::<8>()), visible: true, folder: None, devices: BTreeMap::new(), rest: Map::new() }
+    }
+}
+
+impl Device {
+    pub fn can(&self, what: &str) -> bool {
+        self.can.iter().any(|can| can == what)
     }
 }
 
@@ -68,7 +77,7 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Saved::default(),
             Err(e) => return Err(e),
         };
-        write(path, &now)?;
+        save_private(path, &now)?;
         Ok(Store { path: path.into(), now: Mutex::new(now) })
     }
 
@@ -81,31 +90,33 @@ impl Store {
         let mut now = self.now.lock().unwrap();
         let mut new = now.clone();
         edit(&mut new);
-        write(&self.path, &new)?;
+        save_private(&self.path, &new)?;
         *now = new;
         Ok(())
     }
 
-    pub fn pair(&self, id: &str, name: &str, address: &str, key: &[u8]) -> io::Result<()> {
+    pub fn pair(&self, peer: &Hello, address: &str, key: &[u8]) -> io::Result<()> {
         let key = BASE64_STANDARD.encode(lock(key)?);
         self.change(|s| {
-            let device = s.devices.entry(id.into()).or_default();
-            (device.name, device.address, device.key) = (name.into(), address.into(), key);
+            let device = s.devices.entry(peer.id.clone()).or_default();
+            (device.name, device.can) = (peer.name.clone(), peer.can.clone());
+            (device.address, device.key) = (address.into(), key);
         })
     }
 
-    /// Remembers where a device was, if that's news.
-    pub fn met(&self, id: &str, name: &str, address: &str) {
+    /// Remembers where a paired device was and what it can do, if that's news.
+    pub fn met(&self, peer: &Hello, address: &str) {
+        let (id, name, can) = (&peer.id, &peer.name, &peer.can);
         // One that can't listen has no address. The old one may work again later.
         let address = match address {
             "" => self.get(|s| s.devices.get(id).map(|d| d.address.clone())).unwrap_or_default(),
             address => address.to_owned(),
         };
-        let is_news = |d: &Device| d.name != name || d.address != address;
+        let is_news = |d: &Device| d.name != *name || d.address != address || d.can != *can;
         if self.get(|s| s.devices.get(id).is_some_and(is_news)) {
             let saved = self.change(|s| {
                 if let Some(device) = s.devices.get_mut(id) {
-                    (device.name, device.address) = (name.into(), address);
+                    (device.name, device.address, device.can) = (name.clone(), address, can.clone());
                 }
             });
             if let Err(e) = saved {
@@ -115,14 +126,15 @@ impl Store {
     }
 }
 
-fn write(path: &Path, saved: &Saved) -> io::Result<()> {
+/// Writes a file that other users can't read.
+pub fn save_private(path: &Path, what: &impl Serialize) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
     // Replaced in one go, so a crash can't leave half a file.
     let new = path.with_extension("json.new");
     let mut file = create_private(&new)?;
-    file.write_all(serde_json::to_string_pretty(saved)?.as_bytes())?;
+    file.write_all(serde_json::to_string_pretty(what)?.as_bytes())?;
     file.sync_all()?;
     drop(file);
     std::fs::rename(new, path)
@@ -133,15 +145,17 @@ fn keeps_pairings() {
     let folder = std::env::temp_dir().join(format!("link-store-{}", hex::encode(random::<8>())));
     let path = folder.join("devices.json");
     let store = Store::open(&path).unwrap();
-    store.pair("ab12", "Laptop", "10.0.0.2:27800", &[7; 32]).unwrap();
-    store.met("ab12", "Laptop", "10.0.0.3:27800");
-    store.met("ab12", "Laptop", "");
-    store.met("unknown", "Stranger", "10.0.0.4:27800");
+    let hello = |id: &str, can: &str| Hello { id: id.into(), name: "Laptop".into(), can: vec![can.into()], ..Default::default() };
+    store.pair(&hello("ab12", "text"), "10.0.0.2:27800", &[7; 32]).unwrap();
+    store.met(&hello("ab12", "text"), "10.0.0.3:27800");
+    store.met(&hello("ab12", "cast"), "");
+    store.met(&hello("unknown", "text"), "10.0.0.4:27800");
 
     let again = Store::open(&path).unwrap();
     assert_eq!(again.get(|s| s.id.clone()), store.get(|s| s.id.clone()));
     assert_eq!(again.get(|s| s.key_for("ab12")).unwrap(), [7; 32]);
     assert_eq!(again.get(|s| s.devices["ab12"].address.clone()), "10.0.0.3:27800");
+    assert!(again.get(|s| s.devices["ab12"].can("cast")));
     assert_eq!(again.get(|s| s.devices.len()), 1);
     assert!(again.get(|s| s.key_for("unknown")).is_none());
 

@@ -1,17 +1,18 @@
 //! One connection to a receiver, over which the picture and sound go.
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use link::{Connection, Stop};
 
 use crate::live::Live;
 use crate::peer::{Peer, PeerEvent};
 use crate::picture::{self, Adapting};
 use crate::quality::Quality;
-use crate::signaling::{Error, Message, Outgoing, Signaling};
+use crate::signaling::{ANSWER_TIMEOUT, Error, Message};
 use crate::sound;
-use crate::stop::Stop;
 use crate::system::{Screens, UrgentProcess};
 
 #[derive(Clone)]
@@ -73,13 +74,19 @@ impl Cast {
         }
     }
 
-    /// Handles what the receiver says until the connection ends.
-    fn listen(&self, mut signaling: Signaling, peer: &Peer) {
-        loop {
-            match signaling.receive() {
+    /// Handles what the receiver says, and tells it what `to_say` brings, until the cast ends.
+    fn listen(&self, c: &mut Connection, to_say: Receiver<Message>, peer: &Peer) {
+        while self.goes_on() {
+            let said = to_say.try_iter().try_for_each(|message| c.send(&message));
+            match said.and_then(|()| c.has_news(Duration::from_millis(20))) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => return self.end(End::Failed(e.into())),
+            }
+            match c.receive_as(ANSWER_TIMEOUT) {
                 Ok(Message::Answer { sdp }) => {
                     if peer.has_picture() && !sdp.contains("H264") {
-                        let text = format!("{} can't show this kind of video (H.264).", signaling.peer.name);
+                        let text = format!("{} can't show this kind of video (H.264).", c.peer.name);
                         return self.end(End::Failed(Error::Rejected(text)));
                     }
                     if let Err(e) = peer.answered(&sdp) {
@@ -91,7 +98,7 @@ impl Cast {
                 Ok(Message::Pause { on }) => self.live.edit(|c| c.paused = on),
                 Ok(Message::Bye) => return self.end(End::There),
                 Ok(_) => {}
-                Err(e) => return self.end(End::Failed(e)),
+                Err(e) => return self.end(End::Failed(e.into())),
             }
         }
     }
@@ -100,15 +107,15 @@ impl Cast {
 /// Sends the sound, and the screen if `picture` is set, to a receiver that has let us in, until something ends it.
 pub fn cast(
     stop: &Stop,
-    signaling: Signaling,
+    mut connection: Connection,
+    supported: Vec<Quality>,
     picture: Option<&Screens>,
     live: &Arc<Live>,
     watcher: &impl Watcher,
 ) -> End {
-    let out = signaling.out.clone();
     let cast = Arc::new(Cast {
         live: live.clone(),
-        supported: signaling.peer.supported.clone(),
+        supported,
         adapting: Mutex::default(),
         made: AtomicU32::new(0),
         shown: AtomicU32::new(0),
@@ -123,26 +130,26 @@ pub fn cast(
         }
         its.on_event(event);
     });
-    let peer = match made.and_then(|(peer, offer)| out.send(&offer).map(|_| peer)) {
+    let peer = match made.and_then(|(peer, offer)| Ok(connection.send(&offer).map(|()| peer)?)) {
         Ok(peer) => peer,
         Err(e) => return End::Failed(e),
     };
+    let (out, to_say) = channel();
     std::thread::scope(|scope| {
-        scope.spawn(|| cast.listen(signaling, &peer));
+        scope.spawn(|| cast.listen(&mut connection, to_say, &peer));
         send(&cast, &peer, &out, &connected, picture, watcher);
-        let end = if stop.is_stopped() { End::Here } else { cast.ended.get().cloned().unwrap_or(End::Here) };
-        if matches!(end, End::Here | End::Failed(Error::Rejected(_))) && out.send(&Message::Bye).is_ok() {
-            std::thread::sleep(Duration::from_millis(100)); // Lets it arrive before the connection closes.
-        }
-        out.close(); // Also ends the thread that listens.
-        end
-    })
+    });
+    let end = if stop.is_stopped() { End::Here } else { cast.ended.get().cloned().unwrap_or(End::Here) };
+    if matches!(end, End::Here | End::Failed(Error::Rejected(_))) && connection.send(&Message::Bye).is_ok() {
+        connection.hang_up(Duration::from_secs(1));
+    }
+    end
 }
 
 fn send(
     cast: &Arc<Cast>,
     peer: &Arc<Peer>,
-    out: &Outgoing,
+    out: &Sender<Message>,
     connected: &Receiver<()>,
     picture: Option<&Screens>,
     watcher: &impl Watcher,
@@ -169,7 +176,7 @@ fn send(
             let paused = cast.live.get().paused;
             if told != Some(paused) {
                 told = Some(paused);
-                let _ = out.send(&Message::Pause { on: paused });
+                let _ = out.send(Message::Pause { on: paused });
             }
             cast.stop.wait(Duration::from_millis(50));
         }

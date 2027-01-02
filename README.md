@@ -37,7 +37,7 @@ Run `cargo test --workspace` in `src-tauri`. On Windows, this also casts the PC'
 
 To only test exchanging things with other devices, which is quick and works anywhere, run `cargo test -p link`. To do that without the app, run `cargo run -p link --example console -- <settings file> <folder for received files>`, and type commands such as `{"do":"look","on":true}`. `Command` in `src-tauri/link/src/link.rs` has them all.
 
-To cast without opening the app, run `cargo run -p cast --example console -- <settings file>`, and type commands such as `{"do":"state"}`. `Command` in `src-tauri/cast/src/caster.rs` has them all.
+To cast without opening the app, run `cargo run -p cast --example console -- <settings file> <file with the paired devices>`, and type commands such as `{"do":"state"}`. `Command` in `src-tauri/cast/src/caster.rs` has them all.
 
 ## Building
 

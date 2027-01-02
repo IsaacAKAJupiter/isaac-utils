@@ -248,7 +248,7 @@ private fun PinEntry(pairing: CastState.Pairing) {
         label = { Text("PIN") },
         singleLine = true,
         isError = pairing.lastWasWrong,
-        supportingText = if (pairing.lastWasWrong) ({ Text("That PIN was wrong. Try again.") }) else null,
+        supportingText = if (pairing.lastWasWrong) ({ Text("That PIN was wrong. Type the new one.") }) else null,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
         modifier = Modifier.fillMaxWidth(),
     )

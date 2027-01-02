@@ -14,11 +14,11 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "ca.isaacoram.isaacs_simple_screencast"
+        applicationId = "ca.isaacoram.utils"
         minSdk = 25 // Fire OS 6
         targetSdk = 36
-        versionCode = 7 // Goes up by one every release, or Android refuses the update.
-        versionName = "0.5.0"
+        versionCode = 8 // Goes up by one every release, or Android refuses the update.
+        versionName = "0.6.0"
     }
     if (keyFile.exists()) {
         signingConfigs.create("release") {

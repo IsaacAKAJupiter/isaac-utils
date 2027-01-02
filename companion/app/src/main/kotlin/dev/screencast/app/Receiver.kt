@@ -140,23 +140,25 @@ class Receiver(private val context: Context) {
         }
     }
 
-    /** Checks that a sender is paired, showing it a PIN if it wants to pair. */
+    /** Checks that a sender is paired and wants to cast, showing a PIN if it has to pair first. */
     private suspend fun letIn(sender: SignalingConnection): Boolean = coroutineScope {
         var showing: PairingRequest? = null
         val check = async {
             runCatching {
                 sender.authenticateSender { pin ->
                     val request = PairingRequest(sender.peerName, pin)
+                    val shown = showing
                     val before = state.getAndUpdate {
-                        if (it.sender == null && it.pairing == null) it.copy(pairing = request) else it
+                        if (it.sender == null && it.pairing === shown) it.copy(pairing = request) else it
                     }
                     when {
                         before.sender != null -> "Another cast is playing. Stop it, then pair."
-                        before.pairing != null -> "Another device is pairing. Try again in a moment."
+                        before.pairing !== shown -> "Another device is pairing. Try again in a moment."
                         else -> null.also { showing = request }
                     }
                 }
-            }.onFailure { Log.w(TAG, "Not let in: ${it.message}") }.isSuccess
+                sender.awaitCast()
+            }.onFailure { Log.w(TAG, "Not let in: ${it.message}") }.getOrDefault(false)
         }
         try {
             check.await()
