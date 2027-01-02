@@ -16,3 +16,5 @@ mod system;
 
 pub use caster::{Caster, Command, Event, State};
 pub use quality::Quality;
+#[cfg(windows)]
+pub use system::{ScreenPicture, picture_at};

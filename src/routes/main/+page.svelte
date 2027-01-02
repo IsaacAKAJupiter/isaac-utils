@@ -39,6 +39,8 @@
             if (!action.shortcut) continue;
 
             const keys = $configStore.shortcuts[action.shortcut];
+            if (!keys) continue;
+
             try {
                 if (await isRegistered(keys)) continue;
 

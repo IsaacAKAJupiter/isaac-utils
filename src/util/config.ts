@@ -27,7 +27,11 @@ export interface ConfigBarcodeLastSettings {
 
 export interface Config {
     locale: string;
-    shortcuts: { unixToReadable: string };
+    shortcuts: {
+        unixToReadable: string;
+        /** Empty until the user picks one. */
+        lensSearch: string;
+    };
     unix: {
         fetchFormat: ConfigUnixFetchFormat;
         timeZone: string;
@@ -54,6 +58,7 @@ export function defaultConfig(): Config {
         locale: 'en',
         shortcuts: {
             unixToReadable: 'CmdOrCtrl+Q',
+            lensSearch: '',
         },
         unix: {
             fetchFormat: 'auto',
