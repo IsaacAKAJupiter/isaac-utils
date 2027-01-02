@@ -14,11 +14,24 @@ private const val TIMEOUT_MS = 5_000
 private const val PIN_TIMEOUT_MS = 120_000
 private const val PIN_TRIES = 3
 
-/** The kind of an encrypted frame that holds a message. Others hold files. */
+/** The kinds of encrypted frames: a message, or a piece of a file. */
 private const val MESSAGE: Byte = 0
+private const val DATA: Byte = 1
 
 /** How this device introduces itself. */
-class Device(val name: String, val supported: List<Quality>, val pairings: Pairings)
+class Device(
+    val name: String,
+    val supported: List<Quality>,
+    val pairings: Pairings,
+    /** What it can do, such as [CAN_CAST]. */
+    val can: List<String> = listOf(CAN_CAST),
+)
+
+/** What arrives on an encrypted connection. */
+internal sealed interface News {
+    class Said(val message: Message) : News
+    class Data(val bytes: ByteArray) : News
+}
 
 /** The other device said no. The message is meant for the user. */
 class RejectedException(reason: String) : IOException(reason)
@@ -52,6 +65,10 @@ class SignalingConnection internal constructor(
     var peerCan: List<String> = emptyList()
         private set
 
+    /** Where the other device answers, if it does. */
+    var peerAddress: Address? = null
+        private set
+
     /** Known once the cast has started. */
     var peerSupports: List<Quality> = emptyList()
         private set
@@ -62,14 +79,40 @@ class SignalingConnection internal constructor(
 
     @Synchronized
     fun send(message: Message) {
-        val cipher = encrypt ?: throw IOException("Not paired yet")
-        writeFrame(cipher.encrypt(byteArrayOf(MESSAGE) + message.encode().toByteArray()))
+        val data = byteArrayOf(MESSAGE) + message.encode().toByteArray()
+        if (data.size > MAX_FRAME - 16) throw LocalException("That's too much at once.", "")
+        sendEncrypted(data)
     }
+
+    /** Sends a piece of a file. */
+    @Synchronized
+    internal fun sendData(bytes: ByteArray, from: Int, to: Int) {
+        val data = ByteArray(to - from + 1)
+        data[0] = DATA
+        bytes.copyInto(data, 1, from, to)
+        sendEncrypted(data)
+    }
+
+    private fun sendEncrypted(data: ByteArray) =
+        writeFrame((encrypt ?: throw IOException("Not paired yet")).encrypt(data))
 
     /** Blocks for the next message. Returns null once the connection has ended. */
     fun receive(): Message? = receive(null)
 
-    private fun receive(timeout: Int?): Message? {
+    internal fun receive(timeout: Int?): Message? {
+        while (true) {
+            return when (val news = next(timeout) ?: return null) {
+                is News.Said -> news.message
+                is News.Data -> continue
+            }
+        }
+    }
+
+    /** Whether something has arrived that wasn't read yet. */
+    internal fun hasNews(): Boolean = input.available() > 0
+
+    /** Returns null once the connection has ended. */
+    internal fun next(timeout: Int?): News? {
         val cipher = decrypt ?: throw IOException("Not paired yet")
         while (true) {
             val frame = try {
@@ -78,8 +121,9 @@ class SignalingConnection internal constructor(
                 if (socket.isClosed) null else throw e
             } ?: return null
             val data = cipher.decrypt(frame)
-            if (data.isNotEmpty() && data[0] == MESSAGE) {
-                return decode { decodeMessage(data.decodeToString(1)) }
+            when (data.firstOrNull()) {
+                MESSAGE -> return News.Said(decode { decodeMessage(data.decodeToString(1)) })
+                DATA -> return News.Data(data.copyOfRange(1, data.size))
             }
         }
     }
@@ -131,11 +175,11 @@ class SignalingConnection internal constructor(
     // Hello
 
     private fun hello(port: Int) = Step.Hello(
-        PROTOCOL_VERSION, me.pairings.ownId, me.name, port, listOf(CAN_CAST), exchange.publicKey,
+        PROTOCOL_VERSION, me.pairings.ownId, me.name, port, me.can, exchange.publicKey,
     ).encode().toByteArray()
 
-    internal fun helloAsSender() {
-        val mine = hello(port = 0)
+    internal fun helloAsSender(port: Int) {
+        val mine = hello(port)
         writeFrame(mine)
         val theirs = readFrame(MAX_FIRST_FRAME, TIMEOUT_MS) ?: throw IOException("It didn't say hello")
         when (val reply = decode { decodeStep(theirs.decodeToString()) }) {
@@ -163,6 +207,11 @@ class SignalingConnection internal constructor(
         peerId = peer.id
         peerName = peer.name.filterNot { it.isISOControl() }.trim().take(63).ifEmpty { "Unnamed device" }
         peerCan = peer.can
+        peerAddress = when {
+            side == Side.Caller -> Address(socket.inetAddress.hostAddress.orEmpty(), socket.port)
+            peer.port in 1..65535 -> Address(socket.inetAddress.hostAddress.orEmpty(), peer.port)
+            else -> null
+        }
         secret = exchange.agree(peer.key, *said)
     }
 
@@ -295,24 +344,40 @@ class SignalingConnection internal constructor(
         peerSupports = reply.supported
     }
 
-    /** For the receiver, once the sender is let in. Returns false if it came for something else. */
-    fun awaitCast(): Boolean {
-        val asked = receive(TIMEOUT_MS) as? Message.Cast ?: return false
+    /** For the receiver, once the sender is let in. Returns what it said instead if it came for something else. */
+    fun awaitCast(): Message? {
+        val first = receive(TIMEOUT_MS) ?: throw IOException("It hung up")
+        val asked = first as? Message.Cast ?: return first
         isResuming = asked.resuming
         peerSupports = asked.supported
         send(Message.Cast(supported = me.supported))
-        return true
+        return null
+    }
+
+    /** Ends the connection, but lets the other side hear what was said last. */
+    internal fun hangUp() {
+        runCatching {
+            socket.shutdownOutput()
+            val deadline = System.nanoTime() + TIMEOUT_MS * 1_000_000L
+            val rest = ByteArray(64 * 1024)
+            while (System.nanoTime() < deadline) {
+                socket.soTimeout = TIMEOUT_MS
+                if (input.read(rest) == -1) break
+            }
+        }
+        close()
     }
 
     override fun close() = socket.close()
 
     companion object {
-        fun connect(address: Address, me: Device): SignalingConnection {
+        /** [port] is where this device answers others, or 0. */
+        fun connect(address: Address, me: Device, port: Int = 0): SignalingConnection {
             val socket = Socket()
             try {
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress(address.host, address.port), TIMEOUT_MS)
-                return SignalingConnection(socket, me, Side.Caller).apply { helloAsSender() }
+                return SignalingConnection(socket, me, Side.Caller).apply { helloAsSender(port) }
             } catch (e: Exception) {
                 socket.close()
                 throw e

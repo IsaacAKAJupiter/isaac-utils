@@ -17,6 +17,22 @@ const val DEFAULT_PORT = 27800
 /** A device that can show a cast, or play its sound. */
 const val CAN_CAST = "cast"
 
+/** A device that takes text. */
+const val CAN_TEXT = "text"
+
+/** A device that takes files. */
+const val CAN_FILES = "files"
+
+/** A file that is going to be sent. */
+@Serializable
+data class Listed(
+    /** Starts with the name of the file or folder that the user chose. Always with slashes. */
+    val path: String,
+    val size: Long,
+    /** Milliseconds since 1970, or 0. */
+    val modified: Long = 0,
+)
+
 /** What devices say before the connection is encrypted. */
 @Serializable
 internal sealed interface Step {
@@ -91,6 +107,39 @@ sealed interface Message {
 
     @Serializable @SerialName("bye")
     data object Bye : Message
+
+    @Serializable @SerialName("text")
+    data class Text(val id: String, val text: String) : Message
+
+    /** Files that the sender wants to send. They follow in this order, as data, once the other side accepts them. */
+    @Serializable @SerialName("files")
+    data class Files(val id: String, val files: List<Listed>, val folders: List<String> = emptyList()) : Message {
+        val size: Long get() = files.sumOf { it.size }
+    }
+
+    @Serializable @SerialName("accepted")
+    data class Accepted(
+        val id: String,
+        /** So many files are there already, from before the connection broke, and so many bytes of the next one. */
+        val complete: Int = 0,
+        val partial: Long = 0,
+    ) : Message
+
+    /** All data of a file has been sent. The hash is SHA-256, in hex. */
+    @Serializable @SerialName("file-end")
+    data class FileEnd(val hash: String) : Message
+
+    /** The item with that ID arrived. */
+    @Serializable @SerialName("received")
+    data class Received(val id: String) : Message
+
+    /** Either side gave up, or didn't want it. The reason is meant for the user. */
+    @Serializable @SerialName("ended")
+    data class Ended(val id: String, val reason: String) : Message
+
+    /** Said now and then while there is nothing else to say. */
+    @Serializable @SerialName("still-here")
+    data object StillHere : Message
 
     /** From a newer version, or for something that this one doesn't do. */
     @Serializable @SerialName("unknown")

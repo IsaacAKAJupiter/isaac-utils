@@ -40,7 +40,7 @@ class CoreTest {
             Step.WrongPin,
             Step.Reject("no"),
         ).forEach { assertEquals(it, decodeStep(it.encode())) }
-        assertEquals(Message.Unknown, decodeMessage("""{"type":"files","id":"1","files":[{"path":"a"}]}"""))
+        assertEquals(Message.Unknown, decodeMessage("""{"type":"something-new","id":"1"}"""))
     }
 
     private class Memory(override val ownId: String) : Pairings {
@@ -195,7 +195,7 @@ class CoreTest {
     fun `a cast starts with what both support`() = connected { phone, tv ->
         val asked = CompletableFuture.supplyAsync { tv.awaitCast() }
         phone.startCast(resuming = true)
-        assertTrue(asked.await())
+        assertNull(asked.await())
         assertTrue(tv.isResuming)
         assertEquals(phoneDevice.supported, tv.peerSupports)
         assertEquals(tvDevice.supported, phone.peerSupports)
@@ -204,7 +204,7 @@ class CoreTest {
     @Test
     fun `a sender that came for something else isn't shown`() = connected { phone, tv ->
         phone.send(Message.Pause(true))
-        assertFalse(tv.awaitCast())
+        assertEquals(Message.Pause(true), tv.awaitCast())
     }
 
     @Test
