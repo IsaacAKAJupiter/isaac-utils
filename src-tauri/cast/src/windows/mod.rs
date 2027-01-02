@@ -14,7 +14,7 @@ use windows::Win32::System::Threading::*;
 use windows::core::HSTRING;
 
 pub use encoder::Controls;
-pub use monitors::{identify, monitors, thumbnails};
+pub use monitors::{ScreenPicture, identify, monitors, picture_at, thumbnails};
 pub use speakers::Speakers;
 pub use stream::stream;
 

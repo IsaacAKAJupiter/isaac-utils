@@ -24,7 +24,7 @@ tauri-plugin-dialog = "2.9.0"
 tauri-plugin-process = "2.4.0"
 tokio = { version = "1", features = ["full"] }
 arboard = "3.7.0"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-opener = "2.7.3"
 sanitize-filename = "0.6.0"
@@ -54,6 +54,8 @@ windows = {version="0.101.0",features= ["Win32_UI_WindowsAndMessaging", "Win32_F
 [target.'cfg(target_os = "linux")'.dependencies]
 x11-clipboard = "0.9.3"
 wl-clipboard-rs = "0.9.5"
+# Asks the desktop for a picture of the screen.
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screenshot"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.9.4"

@@ -2659,6 +2659,7 @@ dependencies = [
  "accessibility-ng",
  "accessibility-sys-ng",
  "arboard",
+ "ashpd",
  "cast",
  "core-foundation 0.9.4",
  "enigo",

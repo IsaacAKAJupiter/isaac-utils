@@ -13,6 +13,9 @@
             case 'unix_popup':
                 goto('/unix-popup', { replaceState: true });
                 break;
+            case 'lens':
+                goto('/lens', { replaceState: true });
+                break;
             default:
                 console.error(`Missing route for window: ${label}.`);
                 break;

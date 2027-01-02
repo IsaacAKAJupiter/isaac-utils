@@ -18,6 +18,11 @@ fn copy_picture(app: &AppHandle, path: &Path) -> Result<(), String> {
     let picture = image::load_from_memory_with_format(&data, image::ImageFormat::Jpeg)
         .map_err(|e| format!("The picture could not be read: {}", e))?
         .into_rgba8();
+    put_on_clipboard(app, picture, false)
+}
+
+/// A private picture stays out of the clipboard history, which may save or sync it.
+pub fn put_on_clipboard(app: &AppHandle, picture: image::RgbaImage, private: bool) -> Result<(), String> {
     let (width, height) = (picture.width() as usize, picture.height() as usize);
     let bytes = picture.into_raw().into();
     let state = app.state::<PictureClipboard>();
@@ -25,7 +30,21 @@ fn copy_picture(app: &AppHandle, path: &Path) -> Result<(), String> {
     if clipboard.is_none() {
         *clipboard = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
     }
-    let result = clipboard.as_mut().unwrap().set_image(arboard::ImageData { width, height, bytes });
+    #[allow(unused_mut)]
+    let mut set = clipboard.as_mut().unwrap().set();
+    if private {
+        #[cfg(windows)]
+        {
+            use arboard::SetExtWindows;
+            set = set.exclude_from_cloud().exclude_from_history();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use arboard::SetExtLinux;
+            set = set.exclude_from_history();
+        }
+    }
+    let result = set.image(arboard::ImageData { width, height, bytes });
     result.map_err(|e| {
         // The connection to the desktop may be gone, so start over next time.
         *clipboard = None;

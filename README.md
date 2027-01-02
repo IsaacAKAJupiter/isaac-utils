@@ -10,6 +10,7 @@ A collection of utilities made by and for Isaac (and maybe others).
 - Generate UUIDs versions 1, 3, 4, 5, 6, 7. With the ability to store a common namespace for 3/5.
 - Send text, files and folders to other computers and Android phones that run the app, and back, encrypted. They find each other on the local network, and pair once with a PIN. For phones, get the [companion app](companion/README.md), which can also take a picture and put it on the computer's clipboard.
 - Cast a Windows or Linux PC's screen or sound to an Android phone or TV, using the [companion app](companion/README.md). On Linux, this [may need more packages](docs/casting-on-linux.md).
+- Look up what's on the screen with Google Lens, such as an actor in a film. It takes a picture of the screen, lets you crop it, copies it and opens Google Lens, where you paste it yourself. The app never sends the picture, and Google gets it once you paste it. On Linux, the desktop first saves the picture as a file, which the app deletes right away.
 
 ## Actions
 
@@ -24,6 +25,7 @@ isaac-utils --action unix-popup
 | `unix-popup` | Shows the highlighted unix timestamp as a date. |
 | `cast-pause` | Pauses or resumes casting. |
 | `cast-stop` | Stops casting. |
+| `lens-search` | Takes a picture of the screen to search with Google Lens. |
 
 This starts the app if it isn't running yet. On Wayland the shortcuts set in the app don't work, so add a shortcut with this command in your desktop's keyboard settings instead. For the AppImage, use its full path in place of `isaac-utils`.
 
