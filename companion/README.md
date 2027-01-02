@@ -1,6 +1,6 @@
 # Isaac Utils for phones and TVs
 
-The phone and TV app of [Isaac Utils](../README.md), which a computer can cast to. It shows a PC's screen, or only plays its sound. It also mirrors an Android phone to a Fire Stick, or any other Android device, over your Wi-Fi. No Chromecast, account or cloud server.
+The phone and TV app of [Isaac Utils](../README.md), which a computer can cast to. It shows a PC's screen, or only plays its sound. It sends text, photos and other files to your computers and receives them from there. It also mirrors an Android phone to a Fire Stick, or any other Android device, over your Wi-Fi. No Chromecast, account or cloud server.
 
 > [!WARNING]
 > This project was heavily created with AI. It is a personal tool, shared as is.
@@ -41,6 +41,17 @@ adb -d install -r isaacs-simple-screencast.apk
 2. Open the app on the phone and tap the TV's name. If it isn't listed, tap **Type an address instead** and use the address the TV shows.
 3. The first time, type the PIN from the TV.
 4. To stop, use the app or its notification.
+
+### Text and files
+
+- **From the phone:** pick **Share** in any app, then **Isaac Utils**, then the computer. The first time, pair with it there, using the PIN that the computer shows. You can also send from **Text and files** in the app.
+- **From a computer:** pick the phone on the Send page. It arrives while the app is open on the phone. Otherwise it waits on the computer until you open the app. Text arrives right away. Files ask first, unless you turn on **Always accept its files**, and go to Downloads (Android 10 or newer).
+
+If the connection breaks, it carries on where it was. The phone gives up sending when the computer stays away for 10 minutes.
+
+Photos are sent as they are, with details such as the place. **Leave out photo details** removes them from JPEG and PNG photos. For other kinds, such as HEIC, and for videos, that isn't possible, and the app says so before you send.
+
+### Casting without opening the app
 
 To cast without opening the app, tap **Add a button to Quick Settings** in it (Android 13 or newer; on older versions, edit Quick Settings yourself). The **Cast to TV** button casts to the TV you used last, and stops the cast when tapped again. Hold it to open the app.
 

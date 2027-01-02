@@ -18,23 +18,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 
-data class FoundReceiver(val id: String, val name: String, val address: Address)
+data class FoundReceiver(val id: String, val name: String, val address: Address, val can: List<String> = listOf(CAN_CAST))
 
-/** Lets phones on the same network find receivers without typing an address (mDNS). */
+/** Lets devices on the same network find each other without typing an address (mDNS). */
 object Discovery {
     private const val TAG = "Screencast"
     private const val TYPE = "_isaac-utils._tcp"
 
     private fun manager(context: Context) = context.applicationContext.getSystemService(NsdManager::class.java)
 
-    /** Announces this receiver until the returned function is called. */
-    fun announce(context: Context, port: Int): () -> Unit {
+    /** Announces this device and what it [can] do right now, until the returned function is called. */
+    fun announce(context: Context, port: Int, can: List<String>): () -> Unit {
         val info = NsdServiceInfo().apply {
             serviceName = deviceName(context)
             serviceType = TYPE
             setPort(port)
             setAttribute("id", PairingStore(context).ownId)
-            setAttribute("can", CAN_CAST)
+            setAttribute("can", can.joinToString(","))
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo) { Log.i(TAG, "Announced as ${info.serviceName}") }
@@ -50,9 +50,13 @@ object Discovery {
 
     /** The receivers on this network, updated as they come and go. */
     fun receivers(context: Context): Flow<List<FoundReceiver>> =
-        announcements(context).map { all -> all.distinctBy { it.id }.sortedBy { it.name } }
+        devices(context, CAN_CAST)
 
-    /** Like [receivers], but one that changed its address may also still be listed with the old one. */
+    /** The devices on this network that can do [what]. */
+    fun devices(context: Context, what: String): Flow<List<FoundReceiver>> =
+        announcements(context).map { all -> all.filter { what in it.can }.distinctBy { it.id }.sortedBy { it.name } }
+
+    /** All devices, and one that changed its address may also still be listed with the old one. */
     fun announcements(context: Context): Flow<List<FoundReceiver>> = callbackFlow {
         val ownId = PairingStore(context).ownId
         val changes = Channel<Pair<NsdServiceInfo, Boolean>>(Channel.UNLIMITED)
@@ -94,10 +98,8 @@ object Discovery {
         @Suppress("DEPRECATION")
         val hosts = if (Build.VERSION.SDK_INT >= 34) details.hostAddresses else listOfNotNull(details.host)
         val host = hosts.firstOrNull { it is Inet4Address }?.hostAddress ?: return@withTimeoutOrNull null
-        // Computers are there too, but they can't show a cast.
         val can = details.attributes["can"]?.let { String(it) }.orEmpty().split(',')
-        if (CAN_CAST !in can) return@withTimeoutOrNull null
         val id = details.attributes["id"]?.let { String(it) } ?: return@withTimeoutOrNull null
-        FoundReceiver(id, info.serviceName, Address(host, details.port))
+        FoundReceiver(id, info.serviceName, Address(host, details.port), can)
     }
 }

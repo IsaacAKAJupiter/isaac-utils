@@ -1,6 +1,6 @@
 # Plan: a new file and text transfer
 
-This replaces the "p2p" page. Steps 1 to 4 are built, the rest isn't.
+This replaces the "p2p" page. Steps 1 to 5 are built, the rest isn't.
 
 ## What was wrong before
 
