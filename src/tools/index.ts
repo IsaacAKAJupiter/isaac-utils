@@ -7,8 +7,9 @@ import Send from '../components/send/base.svelte';
 import Unix from '../components/unix/base.svelte';
 import UUID from '../components/uuid/base.svelte';
 import { castState, isCasting, sendCast } from '../stores/cast';
-import type { Tool } from '../types/tool';
-import { canCast } from '../util/platform';
+import type { Tool, ToolAction } from '../types/tool';
+import { sendNotification } from '../util/notification';
+import { canCast, canSeeScreen } from '../util/platform';
 
 const cast: Tool = {
     id: 'cast',
@@ -34,6 +35,20 @@ const cast: Tool = {
     ],
 };
 
+/** Has no page of its own, only the window for cropping. */
+const lensSearch: ToolAction = {
+    id: 'lens-search',
+    name: 'Search Screen with Google Lens',
+    shortcut: 'lensSearch',
+    run: () =>
+        invoke('c_lens_start').catch((e) =>
+            sendNotification({
+                title: 'Could Not Take a Picture of the Screen',
+                body: `${e}`,
+            })
+        ),
+};
+
 /** Every tool in the app, in sidenav order. To add a tool, add it here. */
 export const tools: Tool[] = [
     {
@@ -56,7 +71,10 @@ export const tools: Tool[] = [
     { id: 'base64', name: 'base64', component: Base64 },
 ];
 
-export const actions = tools.flatMap((tool) => tool.actions ?? []);
+export const actions = [
+    ...tools.flatMap((tool) => tool.actions ?? []),
+    ...(canSeeScreen ? [lensSearch] : []),
+];
 
 /** The ones to show in the tray menu right now. */
 export const trayActions = derived(

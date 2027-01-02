@@ -53,11 +53,42 @@ pub fn thumbnails() -> BTreeMap<String, String> {
     monitors().into_iter().filter_map(picture).collect()
 }
 
-/// Uses GDI, which works next to a cast. Capturing a second time the way `Screen` does may not.
 fn thumbnail(monitor: &Monitor, long_side: i32) -> Result<Vec<u8>> {
     let long = monitor.width.max(monitor.height).max(1);
     let width = (monitor.width * long_side / long).max(1);
     let height = (monitor.height * long_side / long).max(1);
+    let rgb = capture(monitor, width, height)?;
+    let mut file = Vec::new();
+    let mut png = png::Encoder::new(&mut file, width as u32, height as u32);
+    png.set_color(png::ColorType::Rgb);
+    png.set_compression(png::Compression::Fast);
+    let written = png.write_header().and_then(|mut image| image.write_image_data(&rgb));
+    written.map_err(|e| Error::new(E_FAIL, e.to_string()))?;
+    Ok(file)
+}
+
+/// A full picture of a monitor, as red, green and blue for each pixel.
+pub struct ScreenPicture {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
+
+/// Takes a picture of the monitor at that point, or of the main one if there is none.
+pub fn picture_at(x: i32, y: i32) -> std::result::Result<ScreenPicture, String> {
+    let all = monitors();
+    let monitor = monitor_at(&all, x, y).ok_or("There is no monitor.")?;
+    let rgb = capture(monitor, monitor.width, monitor.height).map_err(|e| e.to_string())?;
+    Ok(ScreenPicture { width: monitor.width as u32, height: monitor.height as u32, rgb })
+}
+
+fn monitor_at(all: &[Monitor], x: i32, y: i32) -> Option<&Monitor> {
+    let within = |m: &&Monitor| (m.left..m.left + m.width).contains(&x) && (m.top..m.top + m.height).contains(&y);
+    all.iter().find(within).or(all.first())
+}
+
+/// Uses GDI, which works next to a cast. Capturing a second time the way `Screen` does may not.
+fn capture(monitor: &Monitor, width: i32, height: i32) -> Result<Vec<u8>> {
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -104,13 +135,7 @@ fn thumbnail(monitor: &Monitor, long_side: i32) -> Result<Vec<u8>> {
         ReleaseDC(None, screen);
         copied?;
     }
-    let mut file = Vec::new();
-    let mut png = png::Encoder::new(&mut file, width as u32, height as u32);
-    png.set_color(png::ColorType::Rgb);
-    png.set_compression(png::Compression::Fast);
-    let written = png.write_header().and_then(|mut image| image.write_image_data(&rgb));
-    written.map_err(|e| Error::new(E_FAIL, e.to_string()))?;
-    Ok(file)
+    Ok(rgb)
 }
 
 const CLASS: PCWSTR = w!("isaac-utils-monitor-number");
@@ -177,6 +202,33 @@ unsafe extern "system" fn paint_number(window: HWND, message: u32, w: WPARAM, l:
         let _ = EndPaint(window, &job);
         LRESULT(0)
     }
+}
+
+#[test]
+fn finds_the_monitor_at_a_point() {
+    let monitor = |number, left| Monitor {
+        name: String::new(),
+        number,
+        main: number == 1,
+        left,
+        top: 0,
+        width: 100,
+        height: 50,
+    };
+    let all = [monitor(1, 0), monitor(2, -100)];
+    let number_at = |x, y| monitor_at(&all, x, y).unwrap().number;
+    assert_eq!(number_at(0, 0), 1);
+    assert_eq!(number_at(-1, 49), 2);
+    assert_eq!(number_at(500, 500), 1);
+    assert!(monitor_at(&[], 0, 0).is_none());
+}
+
+#[test]
+fn takes_a_full_picture() {
+    let main = &monitors()[0];
+    let picture = picture_at(main.left, main.top).unwrap();
+    assert_eq!((picture.width as i32, picture.height as i32), (main.width, main.height));
+    assert_eq!(picture.rgb.len(), (main.width * main.height * 3) as usize);
 }
 
 #[test]
