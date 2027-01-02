@@ -9,7 +9,7 @@ The phone finds the TV by itself, and pairs with it once using a PIN shown on th
 
 ## Install
 
-Both devices use the same `isaacs-simple-screencast.apk`, which is with the [releases](https://github.com/IsaacAKAJupiter/isaac-utils/releases) of Isaac Utils.
+Both devices use the same `isaac-utils-android.apk`, which is with the [releases](https://github.com/IsaacAKAJupiter/isaac-utils/releases) of Isaac Utils.
 
 Before version 0.6.0 this was another app, called Isaac's Simple Screencast. Uninstall that one first, as the two can't receive at the same time, and pair everything again.
 
@@ -24,7 +24,7 @@ adb connect 192.168.1.20:5555
 ```
 
 ```powershell
-adb -s 192.168.1.20:5555 install -r isaacs-simple-screencast.apk
+adb -s 192.168.1.20:5555 install -r isaac-utils-android.apk
 ```
 
 **Phone**
@@ -32,7 +32,7 @@ adb -s 192.168.1.20:5555 install -r isaacs-simple-screencast.apk
 Turn on USB debugging in Developer options, plug it in, and run:
 
 ```powershell
-adb -d install -r isaacs-simple-screencast.apk
+adb -d install -r isaac-utils-android.apk
 ```
 
 ## Use

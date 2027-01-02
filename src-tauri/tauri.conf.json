@@ -18,7 +18,7 @@
         "createUpdaterArtifacts": true
     },
     "productName": "Isaac Utils",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "identifier": "ca.isaacoram.utils",
     "plugins": {
         "updater": {
