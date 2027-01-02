@@ -46,7 +46,7 @@
         if (item.kind !== 'files' || !(item.files || item.size)) return '';
         const count = item.files === 1 ? '1 file' : `${item.files} files`;
         const all = formatBytes(item.size, 1);
-        return item.status === 'moving'
+        return item.status === 'moving' || (item.status === 'paused' && item.done)
             ? `${count}, ${formatBytes(item.done, 1)} of ${all}.`
             : `${count}, ${all}.`;
     }
@@ -64,7 +64,8 @@
     </p>
     {#if !newestFirst.length}
         <p class="text-xs mt-1">
-            Nothing yet. This list is empty again after Isaac Utils restarts.
+            Nothing yet. After a restart, only what hasn't arrived is still
+            here.
         </p>
     {/if}
 
@@ -90,6 +91,10 @@
                         Do you want this?
                     {:else if item.status === 'moving'}
                         {item.incoming ? 'Receiving…' : 'Sending…'}
+                    {:else if item.status === 'paused'}
+                        {item.incoming
+                            ? `Stopped halfway. It carries on once ${item.name} is back.`
+                            : `Waiting for ${item.name}. It's sent once that's back.`}
                     {:else if item.status === 'cancelled'}
                         Cancelled.
                     {:else if item.status === 'failed'}
@@ -98,7 +103,7 @@
                         It arrived.
                     {/if}
                 </p>
-                {#if item.kind === 'files' && item.status === 'moving'}
+                {#if item.kind === 'files' && (item.status === 'moving' || (item.status === 'paused' && item.done))}
                     {@render progress((item.done / (item.size || 1)) * 100)}
                 {/if}
             </div>

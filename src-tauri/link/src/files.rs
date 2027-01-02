@@ -2,13 +2,15 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::connection::{Listed, shorten};
+use crate::system::create_private;
 
 /// How much may be on its way to the disk. Without a limit, the last file would seem stuck while everything is written.
 const SYNC_EVERY: u64 = 16 * 1024 * 1024;
@@ -70,8 +72,11 @@ impl Listing {
             }
             inside.push(real);
             self.folders.push(name.clone());
-            for entry in path.read_dir().map_err(failed)? {
-                let entry = entry.map_err(failed)?;
+            // Always in the same order, so that a transfer can carry on later.
+            let mut entries =
+                path.read_dir().and_then(|all| all.collect::<io::Result<Vec<_>>>()).map_err(failed)?;
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
                 let inner = format!("{name}/{}", entry.file_name().to_string_lossy());
                 self.add(&entry.path(), inner, inside, go_on)?;
             }
@@ -106,17 +111,83 @@ pub fn describe(e: &io::Error) -> String {
     }
 }
 
+/// What another device sends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Offer {
+    pub files: Vec<Listed>,
+    pub folders: Vec<String>,
+}
+
+impl Offer {
+    pub fn size(&self) -> u64 {
+        self.files.iter().fold(0, |all, f| all.saturating_add(f.size))
+    }
+}
+
+/// What is known about a transfer that stopped halfway, each on its own line of a file. Only ever added to, as there can
+/// be many thousands of files.
+#[derive(Serialize, Deserialize)]
+enum Note {
+    Begin { about: About, offer: Offer, folder: PathBuf },
+    /// A chosen folder is being saved there.
+    Folder { top: String, part: PathBuf },
+    /// The file with that number is being saved there.
+    File { number: usize, path: PathBuf },
+    /// So many files are complete and on the disk.
+    Done { files: usize },
+    /// A chosen file or folder has its real name now.
+    Saved { top: String, path: PathBuf },
+}
+
+/// For showing it again after a restart.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct About {
+    pub name: String,
+    pub at: u64,
+}
+
+/// Where the notes go. Without them it still works, but can't carry on later.
+struct Notes(PathBuf, Option<File>);
+
+impl Notes {
+    fn add(&mut self, note: &Note) {
+        let Some(file) = &mut self.1 else { return };
+        let line = serde_json::to_vec(note).map_err(io::Error::from).and_then(|mut line| {
+            line.push(b'\n');
+            file.write_all(&line)
+        });
+        if let Err(e) = line {
+            eprintln!("link: could not keep notes: {e}");
+            self.remove();
+        }
+    }
+
+    fn remove(&mut self) {
+        // Open files can't be removed on Windows.
+        if self.1.take().is_some() {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+}
+
 /// Saves what arrives. Until it's complete, each file or folder has a name that ends with ".part".
 pub struct Inbox {
     folder: PathBuf,
     /// The files and folders that were chosen, by the name they were sent with.
     chosen: BTreeMap<String, Chosen>,
     writing: Option<Writing>,
+    notes: Notes,
+    /// How many files are complete.
+    complete: usize,
+    /// The file that was being written when it stopped.
+    partial: Option<PathBuf>,
+    keep: bool,
     /// Complete files that may not be on the disk yet, and how much may not be in total.
     unsynced: (Vec<File>, u64),
     pub saved: Vec<PathBuf>,
 }
 
+#[derive(Debug)]
 struct Chosen {
     is_folder: bool,
     files_left: usize,
@@ -136,30 +207,163 @@ fn unusable(text: &str) -> io::Error {
 }
 
 impl Inbox {
-    pub fn new(folder: &Path, files: &[Listed], folders: &[String]) -> io::Result<Inbox> {
-        let mut inbox =
-            Inbox { folder: folder.into(), chosen: BTreeMap::new(), writing: None, unsynced: Default::default(), saved: Vec::new() };
-        for path in folders {
+    /// `notes` is the file to remember in how far it got.
+    pub fn new(folder: &Path, offer: &Offer, about: About, notes: &Path) -> io::Result<Inbox> {
+        let mut inbox = Inbox::empty(folder, notes);
+        let file = notes.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| create_private(notes));
+        inbox.notes.1 = file.inspect_err(|e| eprintln!("link: could not keep notes: {e}")).ok();
+        inbox.notes.add(&Note::Begin { about, offer: offer.clone(), folder: folder.into() });
+        inbox.expect(offer)?;
+        for path in &offer.folders {
             let top = path.split('/').next().unwrap_or_default();
-            if !inbox.chosen.contains_key(top) {
+            if let Some(chosen) = inbox.chosen.get_mut(top)
+                && chosen.part.is_none()
+            {
                 let part = free_name(folder, &clean(top), true, ".part", |p| std::fs::create_dir(p))?.0;
-                inbox.chosen.insert(top.into(), Chosen { is_folder: true, files_left: 0, part: Some(part) });
+                chosen.part = Some(part.clone());
+                inbox.notes.add(&Note::Folder { top: top.into(), part });
             }
             std::fs::create_dir_all(inbox.place(path)?)?;
         }
-        for Listed { path, .. } in files {
+        Ok(inbox)
+    }
+
+    fn empty(folder: &Path, notes: &Path) -> Inbox {
+        Inbox {
+            folder: folder.into(),
+            chosen: BTreeMap::new(),
+            writing: None,
+            notes: Notes(notes.into(), None),
+            complete: 0,
+            partial: None,
+            keep: false,
+            unsynced: Default::default(),
+            saved: Vec::new(),
+        }
+    }
+
+    /// What was going on according to notes, for showing it.
+    pub fn look(notes: &Path) -> io::Result<(About, Offer, u64)> {
+        let (inbox, about, offer, _) = Inbox::read(notes)?;
+        let done = inbox.already(&offer);
+        Ok((about, offer, done))
+    }
+
+    /// Carries on with the same offer as before. Anything that isn't as it was is an error, and everything is removed.
+    pub fn resume(notes: &Path, offer: &Offer) -> io::Result<Inbox> {
+        let (mut inbox, _, before, extra) = Inbox::read(notes)?;
+        inbox.keep = false;
+        // These may not be complete, and are sent again.
+        for path in extra {
+            let _ = std::fs::remove_file(&path);
+            inbox.chosen.values_mut().filter(|c| c.part.as_ref() == Some(&path)).for_each(|c| c.part = None);
+        }
+        if *offer != before {
+            return Err(unusable("it isn't the same any more"));
+        }
+        for chosen in inbox.chosen.values() {
+            chosen.part.iter().try_for_each(|part| part.symlink_metadata().map(drop))?;
+        }
+        Ok(inbox)
+    }
+
+    /// Removes what is left of a transfer that stopped.
+    pub fn forget(notes: &Path) {
+        match Inbox::read(notes) {
+            Ok((mut inbox, _, _, extra)) => {
+                extra.iter().for_each(|path| drop(std::fs::remove_file(path)));
+                inbox.chosen.values_mut().filter(|c| c.part.as_ref().is_some_and(|p| extra.contains(p))).for_each(|c| {
+                    c.part = None;
+                });
+                inbox.keep = false;
+            }
+            Err(_) => drop(std::fs::remove_file(notes)),
+        }
+    }
+
+    /// Changes nothing. The last ones are files that were started after the first one that isn't complete.
+    fn read(path: &Path) -> io::Result<(Inbox, About, Offer, Vec<PathBuf>)> {
+        let text = std::fs::read(path)?;
+        // The last line may have been cut off.
+        let mut notes = text.split(|&b| b == b'\n').map_while(|line| serde_json::from_slice::<Note>(line).ok());
+        let Some(Note::Begin { about, offer, folder }) = notes.next() else {
+            return Err(unusable("the notes make no sense"));
+        };
+        let mut inbox = Inbox::empty(&folder, path);
+        inbox.keep = true;
+        inbox.expect(&offer)?;
+        let mut started = BTreeMap::new();
+        for note in notes {
+            match note {
+                Note::Folder { top, part } => inbox.chosen.get_mut(&top).into_iter().for_each(|c| {
+                    c.part = Some(part.clone());
+                }),
+                Note::File { number, path } => drop(started.insert(number, path)),
+                Note::Done { files } => inbox.complete = files.min(offer.files.len()),
+                Note::Saved { top, path } => {
+                    inbox.chosen.get_mut(&top).into_iter().for_each(|c| (c.part, c.files_left) = (None, 0));
+                    inbox.saved.push(path);
+                }
+                Note::Begin { .. } => return Err(unusable("the notes make no sense")),
+            }
+        }
+        for (number, listed) in offer.files.iter().enumerate() {
+            let top = listed.path.split('/').next().unwrap_or_default();
+            let Some(chosen) = inbox.chosen.get_mut(top) else { continue };
+            if number < inbox.complete {
+                chosen.files_left = chosen.files_left.saturating_sub(1);
+            }
+            // It's saved as soon as it's complete, unless the app ended just then.
+            let was_saved = chosen.files_left == 0 && number >= inbox.complete;
+            if !chosen.is_folder && !was_saved && let Some(path) = started.get(&number) && path.exists() {
+                chosen.part = Some(path.clone());
+            }
+        }
+        inbox.partial = started.get(&inbox.complete).cloned();
+        let extra = started.range(inbox.complete + 1..).map(|(_, path)| path.clone()).collect();
+        // Opened last, so that an error leaves everything as it was.
+        inbox.notes.1 = Some(OpenOptions::new().append(true).open(path)?);
+        Ok((inbox, about, offer, extra))
+    }
+
+    /// How many files are complete.
+    pub fn complete(&self) -> usize {
+        self.complete
+    }
+
+    /// How many bytes are there, without checking them.
+    pub fn already(&self, offer: &Offer) -> u64 {
+        let complete: u64 = offer.files[..self.complete].iter().map(|f| f.size).sum();
+        let most = offer.files.get(self.complete).map_or(0, |f| f.size);
+        let partial = self.partial.as_ref().and_then(|p| p.metadata().ok()).map_or(0, |about| about.len().min(most));
+        complete + partial
+    }
+
+    /// Leaves everything as it is, to carry on later. Returns whether that is possible.
+    pub fn keep(&mut self) -> bool {
+        self.keep = self.notes.1.is_some();
+        self.keep
+    }
+
+    /// Takes in what will arrive.
+    fn expect(&mut self, offer: &Offer) -> io::Result<()> {
+        for path in &offer.folders {
+            let top = path.split('/').next().unwrap_or_default();
+            self.chosen.entry(top.into()).or_insert(Chosen { is_folder: true, files_left: 0, part: None });
+        }
+        for Listed { path, .. } in &offer.files {
             let (top, is_folder) = match path.split_once('/') {
                 Some((top, _)) => (top, true),
                 None => (path.as_str(), false),
             };
             let new = || Chosen { is_folder: false, files_left: 0, part: None };
-            let chosen = inbox.chosen.entry(top.into()).or_insert_with(new);
+            let chosen = self.chosen.entry(top.into()).or_insert_with(new);
             if chosen.is_folder != is_folder || (!is_folder && chosen.files_left > 0) {
                 return Err(unusable("the list of files makes no sense"));
             }
             chosen.files_left += 1;
         }
-        Ok(inbox)
+        Ok(())
     }
 
     /// Where something in a chosen folder goes.
@@ -170,26 +374,50 @@ impl Inbox {
         Ok(parts.fold(top, |all, part| all.join(clean(part))))
     }
 
-    /// Begins with the next file.
-    pub fn start(&mut self, listed: &Listed) -> io::Result<()> {
+    /// Begins with the next file, and returns how much of it is there already. Calls `tick` now and then meanwhile, which
+    /// can stop it.
+    pub fn start(&mut self, listed: &Listed, tick: &mut dyn FnMut() -> bool) -> io::Result<u64> {
+        if let Some(path) = self.partial.take()
+            && let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path)
+        {
+            let (mut hash, mut block, mut got) = (Sha256::new(), vec![0; 256 * 1024], 0);
+            file.set_len(file.metadata()?.len().min(listed.size))?;
+            loop {
+                let more = file.read(&mut block)?;
+                if more == 0 {
+                    break;
+                }
+                hash.update(&block[..more]);
+                got += more as u64;
+                if !tick() {
+                    self.partial = Some(path);
+                    return Err(io::Error::other("stopped"));
+                }
+            }
+            let top = listed.path.split('/').next().unwrap_or_default().into();
+            self.writing = Some(Writing { top, file, hash, modified: listed.modified });
+            return Ok(got);
+        }
         let make = |p: &Path| OpenOptions::new().write(true).create_new(true).open(p);
         let (top, file) = match listed.path.rsplit_once('/') {
             Some((folder, name)) => {
                 // Different names can become the same one, such as on a disk that doesn't tell a from A.
-                let (_, file) = free_name(&self.place(folder)?, &clean(name), false, "", make)?;
+                let (path, file) = free_name(&self.place(folder)?, &clean(name), false, "", make)?;
+                self.notes.add(&Note::File { number: self.complete, path });
                 (listed.path.split('/').next().unwrap_or_default(), file)
             }
             None => {
                 let (part, file) = free_name(&self.folder, &clean(&listed.path), false, ".part", make)?;
                 if let Some(chosen) = self.chosen.get_mut(&listed.path) {
-                    chosen.part = Some(part);
+                    chosen.part = Some(part.clone());
                 }
+                self.notes.add(&Note::File { number: self.complete, path: part });
                 (listed.path.as_str(), file)
             }
         };
         let modified = listed.modified;
         self.writing = Some(Writing { top: top.into(), file, hash: Sha256::new(), modified });
-        Ok(())
+        Ok(0)
     }
 
     pub fn write(&mut self, data: &[u8]) -> io::Result<()> {
@@ -214,7 +442,9 @@ impl Inbox {
                 .map(|some| threads.spawn(move || sync(some)))
                 .collect();
             all.into_iter().try_for_each(|t| t.join().unwrap_or_else(|_| Err(io::Error::other("it could not be saved"))))
-        })
+        })?;
+        self.notes.add(&Note::Done { files: self.complete });
+        Ok(())
     }
 
     /// Returns false if it isn't what was sent.
@@ -228,6 +458,7 @@ impl Inbox {
             let _ = now.file.set_modified(UNIX_EPOCH + Duration::from_millis(now.modified.min(1 << 50)));
         }
         self.unsynced.0.push(now.file);
+        self.complete += 1;
         let done = self.chosen.get_mut(&now.top).is_some_and(|chosen| {
             chosen.files_left = chosen.files_left.saturating_sub(1);
             chosen.files_left == 0
@@ -260,14 +491,19 @@ impl Inbox {
             rename(part, path).inspect_err(|_| drop(std::fs::remove_file(path)))
         })?;
         chosen.part = None;
+        self.notes.add(&Note::Saved { top: top.into(), path: path.clone() });
         self.saved.push(path);
         Ok(())
     }
 }
 
-/// Removes what isn't complete.
+/// Removes what isn't complete, unless it's kept for later.
 impl Drop for Inbox {
     fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        self.notes.remove();
         // Open files can't be removed on Windows.
         (self.writing, self.unsynced) = Default::default();
         for Chosen { is_folder, part, .. } in self.chosen.values() {
@@ -350,8 +586,17 @@ mod tests {
         Listed { path: path.into(), size: 2, modified: 1_000_000_000_000 }
     }
 
+    fn offer(files: &[Listed], folders: &[&str]) -> Offer {
+        Offer { files: files.into(), folders: folders.iter().map(|f| f.to_string()).collect() }
+    }
+
+    fn inbox(to: &Path, offer: &Offer) -> io::Result<Inbox> {
+        let about = About { name: "Alpha".into(), at: 5 };
+        Inbox::new(to, offer, about, &to.with_extension("log"))
+    }
+
     fn save(inbox: &mut Inbox, listed: &Listed) {
-        inbox.start(listed).unwrap();
+        assert_eq!(inbox.start(listed, &mut || true).unwrap(), 0);
         inbox.write(b"hi").unwrap();
         assert!(inbox.finish(&hex::encode(Sha256::digest(b"hi"))).unwrap());
     }
@@ -369,7 +614,7 @@ mod tests {
         std::fs::write(to.join("a.txt"), "old").unwrap();
         std::fs::create_dir(to.join("v1.2")).unwrap();
         let files = [listed("a.txt"), listed("v1.2/inner/b"), listed("v1.2/inner/c")];
-        let mut inbox = Inbox::new(&to, &files, &["v1.2".into(), "v1.2/inner".into(), "empty".into()]).unwrap();
+        let mut inbox = inbox(&to, &offer(&files, &["v1.2", "v1.2/inner", "empty"])).unwrap();
         files.iter().for_each(|f| save(&mut inbox, f));
         inbox.close().unwrap();
         assert_eq!(inbox.saved.len(), 3);
@@ -386,14 +631,81 @@ mod tests {
     fn removes_what_is_not_complete() {
         let to = folder();
         let files = [listed("done"), listed("damaged"), listed("folder/one"), listed("folder/two")];
-        let mut inbox = Inbox::new(&to, &files, &["folder".into()]).unwrap();
+        let mut inbox = inbox(&to, &offer(&files, &["folder"])).unwrap();
         save(&mut inbox, &files[0]);
         save(&mut inbox, &files[2]);
-        inbox.start(&files[1]).unwrap();
+        inbox.start(&files[1], &mut || true).unwrap();
         assert_eq!(names(&to), ["damaged.part", "done", "folder.part"]);
         assert!(!inbox.finish("something else").unwrap());
         drop(inbox);
         assert_eq!(names(&to), ["done"]);
+        std::fs::remove_dir_all(to).unwrap();
+    }
+
+    #[test]
+    fn carries_on_later() {
+        let to = folder();
+        let notes = to.with_extension("log");
+        let files = [listed("first"), listed("f/a"), listed("f/b"), listed("last")];
+        let all = offer(&files, &["f", "f/empty"]);
+        let mut first = inbox(&to, &all).unwrap();
+        save(&mut first, &files[0]);
+        save(&mut first, &files[1]);
+        first.sync().unwrap();
+        first.start(&files[2], &mut || true).unwrap();
+        first.write(b"h").unwrap();
+        assert!(first.keep());
+        drop(first);
+        assert_eq!(names(&to), ["f.part", "first"]);
+        let (about, seen, done) = Inbox::look(&notes).unwrap();
+        assert_eq!((about.at, seen == all, done), (5, true, 5));
+
+        let mut again = Inbox::resume(&notes, &all).unwrap();
+        assert_eq!(again.complete(), 2);
+        assert_eq!(again.start(&files[2], &mut || true).unwrap(), 1);
+        again.write(b"i").unwrap();
+        assert!(again.finish(&hex::encode(Sha256::digest(b"hi"))).unwrap());
+        save(&mut again, &files[3]);
+        again.close().unwrap();
+        assert_eq!(again.saved.len(), 3);
+        drop(again);
+        assert_eq!(names(&to), ["f", "first", "last"]);
+        assert_eq!(names(&to.join("f")), ["a", "b", "empty"]);
+        assert_eq!(std::fs::read(to.join("f/b")).unwrap(), b"hi");
+        assert!(!notes.exists());
+        std::fs::remove_dir_all(to).unwrap();
+    }
+
+    #[test]
+    fn starts_over_if_something_changed() {
+        let to = folder();
+        let notes = to.with_extension("log");
+        let files = [listed("a"), listed("b")];
+        let half = || {
+            let mut inbox = inbox(&to, &offer(&files, &[])).unwrap();
+            inbox.start(&files[0], &mut || true).unwrap();
+            inbox.write(b"h").unwrap();
+            assert!(inbox.keep());
+        };
+        half();
+        assert!(Inbox::resume(&notes, &offer(&files[..1], &[])).is_err());
+        assert!(names(&to).is_empty() && !notes.exists());
+        half();
+        std::fs::remove_file(to.join("a.part")).unwrap();
+        let resumed = Inbox::resume(&notes, &offer(&files, &[]));
+        assert!(resumed.is_ok_and(|mut r| r.start(&files[0], &mut || true).unwrap() == 0));
+        half();
+        Inbox::forget(&notes);
+        assert!(names(&to).is_empty() && !notes.exists());
+        // The end of the notes may be missing after a crash.
+        half();
+        let text = std::fs::read(&notes).unwrap();
+        std::fs::write(&notes, &text[..text.len() - 3]).unwrap();
+        assert_eq!(Inbox::look(&notes).unwrap().2, 0);
+        std::fs::write(&notes, "nonsense").unwrap();
+        assert!(Inbox::look(&notes).is_err());
+        Inbox::forget(&notes);
+        assert!(!notes.exists());
         std::fs::remove_dir_all(to).unwrap();
     }
 
@@ -403,16 +715,16 @@ mod tests {
         let to = outside.join("to");
         std::fs::create_dir(&to).unwrap();
         for path in ["..", "/", "", "../up", "a/../../up", "/etc/x", "C:\\x", "C:/x", "a//b", "./x", "..\\up"] {
-            let folders: Vec<_> = path.rsplit_once('/').map(|(f, _)| f.into()).into_iter().collect();
-            let Ok(mut inbox) = Inbox::new(&to, &[listed(path)], &folders) else { continue };
+            let folders: Vec<_> = path.rsplit_once('/').map(|(f, _)| f).into_iter().collect();
+            let Ok(mut inbox) = inbox(&to, &offer(&[listed(path)], &folders)) else { continue };
             save(&mut inbox, &listed(path));
             inbox.close().unwrap();
         }
         assert_eq!(names(&outside), ["to"]);
         // Inside of a folder that wasn't listed, or both a file and a folder.
-        assert!(Inbox::new(&to, &[listed("x/y")], &[]).is_err());
-        assert!(Inbox::new(&to, &[listed("x")], &["x".into()]).is_err());
-        assert!(Inbox::new(&to, &[listed("x"), listed("x")], &[]).is_err());
+        assert!(inbox(&to, &offer(&[listed("x/y")], &[])).is_err());
+        assert!(inbox(&to, &offer(&[listed("x")], &["x"])).is_err());
+        assert!(inbox(&to, &offer(&[listed("x"), listed("x")], &[])).is_err());
         std::fs::remove_dir_all(outside).unwrap();
     }
 

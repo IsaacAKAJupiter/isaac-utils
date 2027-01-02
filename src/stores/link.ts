@@ -57,6 +57,8 @@ export type LinkItem = {
                   | 'waiting'
                   | 'asking'
                   | 'moving'
+                  /** It carries on once the other device is back. */
+                  | 'paused'
                   | 'done'
                   | 'cancelled';
           }

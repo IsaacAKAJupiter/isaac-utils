@@ -54,6 +54,11 @@ pub enum Message {
     },
     Accepted {
         id: String,
+        /// So many files are there already, from before the connection broke, and so many bytes of the next one.
+        #[serde(default)]
+        complete: usize,
+        #[serde(default)]
+        partial: u64,
     },
     /// All data of a file has been sent.
     FileEnd {
