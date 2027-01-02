@@ -104,6 +104,23 @@
             </div>
         </div>
 
+        {#if device.camera}
+            <div class="border-t border-white/25 mt-3 pt-3">
+                <button
+                    class="underline text-sm"
+                    onclick={() => {
+                        if (device) sendLink({ do: 'askPicture', to: device.id });
+                    }}
+                >
+                    Ask for a picture
+                </button>
+                <p class="text-xs mt-1">
+                    {device.name} shows a notification. The picture you take there
+                    goes to this computer's clipboard.
+                </p>
+            </div>
+        {/if}
+
         <label class="text-xs flex items-center gap-2 mt-4">
             <input
                 class="checkbox"

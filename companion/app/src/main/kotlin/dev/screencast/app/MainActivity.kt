@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
         if (isTv(this)) return
         Sharing.hold(this)
         Pictures.sendWaiting(this)
+        ListenService.startIfOn(this)
     }
 
     override fun onStop() {

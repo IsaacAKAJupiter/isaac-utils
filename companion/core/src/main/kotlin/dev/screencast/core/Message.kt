@@ -26,6 +26,9 @@ const val CAN_FILES = "files"
 /** A computer that puts pictures on its clipboard. */
 const val CAN_PICTURES = "pictures"
 
+/** A phone that can be asked for a picture, which its user then takes or not. */
+const val CAN_ASK_CAMERA = "camera"
+
 /** A file that is going to be sent. */
 @Serializable
 data class Listed(
@@ -133,6 +136,10 @@ sealed interface Message {
         val complete: Int = 0,
         val partial: Long = 0,
     ) : Message
+
+    /** A computer asks the user of this phone to take a picture for it. */
+    @Serializable @SerialName("ask-picture")
+    data class AskPicture(val id: String) : Message
 
     /** All data of a file has been sent. The hash is SHA-256, in hex. */
     @Serializable @SerialName("file-end")

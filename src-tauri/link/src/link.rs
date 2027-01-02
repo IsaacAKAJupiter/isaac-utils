@@ -19,7 +19,7 @@ use crate::stop::Stop;
 use crate::store::Store;
 use crate::system::{computer_name, create_private, free_space, lock, unlock};
 use crate::transfer::{self, PATIENCE, Trouble};
-use crate::{FILES, TEXT};
+use crate::{CAMERA, FILES, TEXT};
 
 const SEARCH_EVERY: Duration = Duration::from_secs(5);
 const FORGET_AFTER: Duration = Duration::from_secs(20);
@@ -85,6 +85,10 @@ pub enum Command {
         to: String,
         paths: Vec<PathBuf>,
     },
+    /// Asks the user of a phone to take a picture.
+    AskPicture {
+        to: String,
+    },
     /// Takes the files that a device wants to send.
     Accept {
         id: String,
@@ -121,6 +125,8 @@ pub enum Event {
     Item { item: Item },
     /// How many bytes of an item's files were sent or received so far.
     Progress { id: String, done: u64 },
+    /// A phone shows the question for a picture, or there is a problem, which is meant for the user.
+    AskedPicture { name: String, problem: Option<String> },
     /// The user paired with a device, or already had.
     Paired { id: String },
 }
@@ -151,6 +157,8 @@ pub struct DeviceState {
     pub here: bool,
     pub paired: bool,
     pub always_accept: bool,
+    /// Can be asked for a picture.
+    pub camera: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -415,6 +423,20 @@ impl Link {
                 shared.start(to, content, paths);
             }
             Command::SendFiles { .. } => {}
+            Command::AskPicture { to } => shared.run(move |shared, stop| {
+                let name = shared.store.get(|s| s.devices.get(&to).map(|d| d.name.clone())).unwrap_or_default();
+                let problem = match shared.ask_picture(&to, &name, &stop) {
+                    Ok(()) => None,
+                    Err(Error::Rejected(why)) => Some(why),
+                    Err(Error::Broken(why)) => {
+                        eprintln!("link: could not ask for a picture: {why}");
+                        Some(format!(
+                            "{name} can't be reached. Open Isaac Utils there, or turn on that computers can ask for pictures."
+                        ))
+                    }
+                };
+                (shared.on_event)(Event::AskedPicture { name, problem });
+            }),
             Command::Accept { id } => {
                 if let Some(transfer) = shared.transfers.lock().unwrap().get_mut(&id) {
                     transfer.accepted = true;
@@ -935,6 +957,27 @@ impl Shared {
         Err(Error::Broken("it didn't confirm".into()).into())
     }
 
+    /// Returns once the phone shows the question.
+    fn ask_picture(&self, to: &str, name: &str, stop: &Stop) -> Result<(), Error> {
+        let mut c = self.connect(to, name, stop)?;
+        if !c.peer.can(CAMERA) {
+            return Err(Error::Rejected(format!("{name} can't take pictures for this computer.")));
+        }
+        let id = hex::encode(random::<8>());
+        c.send(&Message::AskPicture { id: id.clone() })?;
+        let since = Instant::now();
+        while since.elapsed() < CONFIRM_TIMEOUT {
+            match c.receive(CONFIRM_TIMEOUT)? {
+                Message::Received { id: its } if its == id => return Ok(()),
+                Message::Ended { reason, .. } => {
+                    return Err(Error::Rejected(shorten(&reason.replace(char::is_control, " "), 500).into()));
+                }
+                _ => {}
+            }
+        }
+        Err(Error::Broken("it didn't confirm".into()))
+    }
+
     fn send_files(&self, item: &Item, stop: &Stop) -> Result<(), Trouble> {
         // Again each time, as something may have changed since.
         let listing =
@@ -1226,15 +1269,16 @@ impl Shared {
         let mut all: BTreeMap<_, _> = self.store.get(|s| {
             let state = |(id, d): (&String, &crate::store::Device)| {
                 let (name, address) = (d.name.clone(), d.address.clone());
-                (id.clone(), DeviceState { id: id.clone(), name, address, here: false, paired: true, always_accept: d.always_accept })
+                (id.clone(), DeviceState { id: id.clone(), name, address, here: false, paired: true, always_accept: d.always_accept, camera: d.can.iter().any(|c| c == CAMERA) })
             };
             s.devices.iter().filter(|(_, d)| exchanges(&d.can)).map(state).collect()
         });
         for (f, _) in self.seen.lock().unwrap().values().filter(|(f, _)| exchanges(&f.can)) {
-            let Found { id, name, address, .. } = f.clone();
+            let Found { id, name, address, can } = f.clone();
+            let camera = can.iter().any(|c| c == CAMERA);
             let known = all.get(&id);
             let (paired, always_accept) = (known.is_some(), known.is_some_and(|d| d.always_accept));
-            all.insert(id.clone(), DeviceState { id, name, address, here: true, paired, always_accept });
+            all.insert(id.clone(), DeviceState { id, name, address, here: true, paired, always_accept, camera });
         }
         let mut all: Vec<_> = all.into_values().collect();
         all.sort_by(|a, b| (!a.paired, !a.here, &a.name, &a.id).cmp(&(!b.paired, !b.here, &b.name, &b.id)));

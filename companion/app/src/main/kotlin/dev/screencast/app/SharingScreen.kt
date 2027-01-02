@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -57,6 +58,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.screencast.core.Address
 import dev.screencast.core.CAN_FILES
+import dev.screencast.core.CAN_PICTURES
 import dev.screencast.core.CAN_TEXT
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -177,6 +179,27 @@ private fun DetailsSwitch(files: List<Uri>) {
     }
 }
 
+@Composable
+private fun ListenSwitch() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(ListenService.isOn(context)) }
+    // The question is a notification, so it can't work without them.
+    val ask = rememberLauncherForActivityResult(RequestPermission()) { granted ->
+        on = granted
+        ListenService.setOn(context, granted)
+    }
+    LabelledSwitch(
+        "Let computers ask for a picture",
+        "Keeps the app running, with a notification that stays. Text and files arrive all the time then too. Uses some battery.", on,
+    ) {
+        if (it && Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else {
+            on = it
+            ListenService.setOn(context, it)
+        }
+    }
+}
+
 /** The app's page for text and files. */
 @Composable
 fun SharingScreen() = Page("Text and files") {
@@ -198,6 +221,7 @@ fun SharingScreen() = Page("Text and files") {
     if (devices.isNotEmpty()) {
         OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("Text or link to send") }, maxLines = 6)
         DetailsSwitch(emptyList())
+        if (devices.any { CAN_PICTURES in it.can }) ListenSwitch()
     }
     devices.forEach { device ->
         DeviceCard(

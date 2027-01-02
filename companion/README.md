@@ -57,6 +57,8 @@ Tap **Picture to a computer** in the app, or its Quick Settings button, which yo
 
 Pictures are made smaller, to 2560 pixels on the long side, which you can change under the button. They have no location in them and never go to the gallery. If the computer is away, a picture waits in the app until it's back. The computer keeps them for a day, in its list on the Send page.
 
+A computer can also ask for a picture, with **Ask for a picture** on its Send page. The phone then shows a notification, and tapping it opens the camera. This works while the app is open. To have it work all the time, turn on **Let computers ask for a picture** under **Text and files**. The app then keeps running, with a notification that stays. When the phone lies unused for long, Android may still keep it from hearing the computer.
+
 ### Casting without opening the app
 
 To cast without opening the app, tap **Add a button to Quick Settings** in it (Android 13 or newer; on older versions, edit Quick Settings yourself). The **Cast to TV** button casts to the TV you used last, and stops the cast when tapped again. Hold it to open the app.

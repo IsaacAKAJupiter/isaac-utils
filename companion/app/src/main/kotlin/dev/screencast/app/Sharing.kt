@@ -243,6 +243,11 @@ object Sharing {
                         gotText(context, from, next)
                         from.confirm(next.id)
                     }
+                    is Message.AskPicture -> {
+                        val problem = Asking.show(context, from.peerId, from.peerName)
+                        if (problem != null) return from.tellEnd(next.id, problem)
+                        from.confirm(next.id)
+                    }
                     is Message.Files -> if (!gotFiles(context, from, next)) return
                     is Message.Cast -> return // Only on the receive screen.
                     else -> Unit
@@ -480,6 +485,7 @@ object Sharing {
 
     fun forget(context: Context, id: String) {
         PairingStore(context).forget(id)
+        Asking.hide(context, id)
         devicesChanged.update { it + 1 }
     }
 
