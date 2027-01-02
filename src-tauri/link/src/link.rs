@@ -40,6 +40,10 @@ const RETRY_LAST: Duration = Duration::from_secs(30);
 
 const MAX_TEXT: usize = 1_000_000;
 const MAX_ITEMS: usize = 200;
+const MAX_PICTURE: u64 = 100_000_000;
+
+/// How long received pictures are kept.
+const KEEP_PICTURES: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How many names of files the user sees.
 const MAX_NAMES: usize = 3;
@@ -201,6 +205,9 @@ pub enum Content {
         done: u64,
         /// The first one, once it's received.
         saved: Option<PathBuf>,
+        /// It's one picture for the clipboard.
+        #[serde(default)]
+        picture: bool,
     },
 }
 
@@ -234,6 +241,8 @@ pub struct Options {
     pub settings: PathBuf,
     /// Where received files go, unless the user picks another folder.
     pub downloads: PathBuf,
+    /// Where received pictures are kept for a day.
+    pub pictures: PathBuf,
     /// Instead of the computer's name.
     pub name: Option<String>,
     /// Where to listen. Port 0 picks a free one.
@@ -243,9 +252,9 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn new(settings: PathBuf, downloads: PathBuf) -> Options {
+    pub fn new(settings: PathBuf, downloads: PathBuf, pictures: PathBuf) -> Options {
         let listen = (Ipv4Addr::UNSPECIFIED, DEFAULT_PORT).into();
-        Options { settings, downloads, name: None, listen, find: true }
+        Options { settings, downloads, pictures, name: None, listen, find: true }
     }
 }
 
@@ -340,6 +349,7 @@ impl Link {
             on_event: Box::new(on_event),
         });
         shared.restore();
+        shared.tidy_pictures();
         let (look, looks) = channel();
         let its = shared.clone();
         std::thread::spawn(move || its.listen());
@@ -401,7 +411,7 @@ impl Link {
             Command::SendText { to, text } => shared.start(to, Content::Text { text }, Vec::new()),
             Command::SendFiles { to, paths } if !paths.is_empty() => {
                 let names = paths.iter().take(MAX_NAMES).map(|p| top_name(p)).collect();
-                let content = Content::Files { names, chosen: paths.len(), files: 0, size: 0, done: 0, saved: None };
+                let content = Content::Files { names, chosen: paths.len(), files: 0, size: 0, done: 0, saved: None, picture: false };
                 shared.start(to, content, paths);
             }
             Command::SendFiles { .. } => {}
@@ -629,8 +639,8 @@ impl Shared {
                     self.got_text(&id, &name, &item, text);
                     c.send(&Message::Received { id: item })?;
                 }
-                Message::Files { id: item, files, folders } => {
-                    if !self.got_files(&mut c, &item, &Offer { files, folders }, stop) {
+                Message::Files { id: item, files, folders, picture } => {
+                    if !self.got_files(&mut c, &item, &Offer { files, folders, picture }, stop) {
                         return Ok(());
                     }
                 }
@@ -997,7 +1007,13 @@ impl Shared {
             }
             _ => {}
         }
-        let accepted = self.store.get(|s| s.devices.get(&device).is_some_and(|d| d.always_accept));
+        // Pictures never end up among the user's files, so they don't ask.
+        if offer.picture && (offer.files.len() != 1 || !offer.folders.is_empty() || offer.size() > MAX_PICTURE) {
+            let why = Trouble::Here(String::new(), format!("{} can't take this as a picture.", self.name));
+            transfer::end(c, sent_id, &why, &self.name, false);
+            return false;
+        }
+        let accepted = offer.picture || self.store.get(|s| s.devices.get(&device).is_some_and(|d| d.always_accept));
         {
             let mut transfers = self.transfers.lock().unwrap();
             // The old connection may not have noticed yet that it's broken. The sender tries again in a moment.
@@ -1073,7 +1089,7 @@ impl Shared {
         let inbox = match inbox {
             Some(inbox) => inbox,
             None => {
-                let folder = self.ready_folder(offer.size())?;
+                let folder = self.ready_folder(offer)?;
                 let notes = self.notes(id).unwrap_or_default();
                 let new = Inbox::new(&folder, offer, about, &notes).map_err(|e| {
                     let why = describe(&e);
@@ -1087,19 +1103,34 @@ impl Shared {
     }
 
     /// The folder for received files, with enough space for them.
-    fn ready_folder(&self, size: u64) -> Result<PathBuf, Trouble> {
-        let (folder, picked) = self.folder();
+    fn ready_folder(&self, offer: &Offer) -> Result<PathBuf, Trouble> {
+        let (folder, picked) = if offer.picture {
+            self.tidy_pictures();
+            (self.options.pictures.clone(), false)
+        } else {
+            self.folder()
+        };
         // A chosen one that is gone may be on a disk that isn't plugged in. Making it again would hide that.
         let ready = if picked { folder.read_dir().map(drop) } else { std::fs::create_dir_all(&folder) };
         let free = ready.and_then(|()| free_space(&folder)).map_err(|e| {
             let here = format!("Could not save it in {}: {}", folder.display(), describe(&e));
             Trouble::Here(here, format!("{} has no folder to save it in.", self.name))
         })?;
-        if free < size {
+        if free < offer.size() {
             let there = format!("{} doesn't have enough free space.", self.name);
             return Err(Trouble::Here(format!("There isn't enough free space in {}.", folder.display()), there));
         }
         Ok(folder)
+    }
+
+    /// Removes old pictures. Only ones that were received are in that folder.
+    fn tidy_pictures(&self) {
+        for entry in self.options.pictures.read_dir().into_iter().flatten().flatten() {
+            let changed = entry.metadata().and_then(|about| about.modified()).ok();
+            if changed.and_then(|at| at.elapsed().ok()).is_some_and(|age| age > KEEP_PICTURES) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     /// Connects to a paired device, wherever it is now.
@@ -1255,7 +1286,7 @@ fn describe_offer(offer: &Offer) -> Content {
             names.push(clean_name(top));
         }
     }
-    Content::Files { names, chosen: known.len(), files: offer.files.len(), size: offer.size(), done: 0, saved: None }
+    Content::Files { names, chosen: known.len(), files: offer.files.len(), size: offer.size(), done: 0, saved: None, picture: offer.picture }
 }
 
 fn why_not(why: Trouble, name: &str) -> Status {

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use link::{Command, Event, Link, Options};
+use link::{Command, Connection, Event, Hello, Link, Options, Stop};
 use serde_json::{Value, json};
 
 struct Device {
@@ -32,6 +32,7 @@ impl Device {
         let options = Options {
             settings: self.folder.join("devices.json"),
             downloads: self.folder.join("downloads"),
+            pictures: self.folder.join("pictures"),
             name: Some(name.into()),
             listen: "127.0.0.1:0".parse().unwrap(),
             find: false,
@@ -395,4 +396,39 @@ fn can_be_cancelled_while_waiting() {
     let id = a.wait("items", |e| Some(e["items"][0]["id"].as_str()?.to_owned()));
     a.tell(json!({"do": "cancel", "id": id}));
     assert_eq!(a.end()["status"], "cancelled");
+}
+
+#[test]
+fn pictures_arrive_without_asking_and_stay_out_of_downloads() {
+    let mut computer = Device::new("pictures");
+    let me = Hello { id: "ab".into(), name: "Phone".into(), ..Default::default() };
+    let mut phone = Connection::call(&computer.address(), me, &Stop::default()).unwrap();
+    assert!(phone.peer.can(link::PICTURES));
+    phone.pair(|_, _| Ok(computer.pin().parse().unwrap())).unwrap();
+    let until = |phone: &mut Connection, kind: &str| loop {
+        let message: Value = phone.receive_as(Duration::from_secs(10)).unwrap();
+        if message["type"] == kind {
+            return message;
+        }
+    };
+
+    let listed = json!({"path": "Picture.jpg", "size": 3});
+    phone.send(&json!({"type": "files", "id": "01", "files": [listed], "picture": true})).unwrap();
+    until(&mut phone, "accepted");
+    phone.send_data(b"abc").unwrap();
+    let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    phone.send(&json!({"type": "file-end", "hash": hash})).unwrap();
+    until(&mut phone, "received");
+    let saved: PathBuf = computer.wait("picture", |e| {
+        let item = &e["item"];
+        assert_ne!(item["status"], "asking");
+        (item["status"] == "done" && item["picture"] == true).then(|| item["saved"].as_str().unwrap().into())
+    });
+    assert_eq!(saved, computer.folder.join("pictures").join("Picture.jpg"));
+    assert_eq!(std::fs::read(saved).unwrap(), b"abc");
+    assert!(!computer.folder.join("downloads").exists());
+
+    // Other files can't get in that way.
+    phone.send(&json!({"type": "files", "id": "02", "files": [listed, listed], "picture": true})).unwrap();
+    assert_eq!(until(&mut phone, "ended")["reason"], "pictures can't take this as a picture.");
 }

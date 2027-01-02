@@ -116,6 +116,9 @@ pub fn describe(e: &io::Error) -> String {
 pub struct Offer {
     pub files: Vec<Listed>,
     pub folders: Vec<String>,
+    /// For the clipboard.
+    #[serde(default)]
+    pub picture: bool,
 }
 
 impl Offer {
@@ -587,7 +590,7 @@ mod tests {
     }
 
     fn offer(files: &[Listed], folders: &[&str]) -> Offer {
-        Offer { files: files.into(), folders: folders.iter().map(|f| f.to_string()).collect() }
+        Offer { files: files.into(), folders: folders.iter().map(|f| f.to_string()).collect(), picture: false }
     }
 
     fn inbox(to: &Path, offer: &Offer) -> io::Result<Inbox> {

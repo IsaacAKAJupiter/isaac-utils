@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { invoke } from '@tauri-apps/api/core';
     import { open } from '@tauri-apps/plugin-dialog';
     import { revealItemInDir } from '@tauri-apps/plugin-opener';
     import { addAlert } from '../../stores/alert';
@@ -22,6 +23,26 @@
 
     function copyText(item: LinkItem) {
         if (item.kind === 'text') copy(item.text, true);
+    }
+
+    async function copyPicture(item: LinkItem) {
+        if (item.kind !== 'files') return;
+        try {
+            await invoke('c_copy_picture', { path: item.saved });
+            addAlert({
+                type: 'success',
+                message: 'Copied the picture.',
+                dismissible: true,
+                timeout: 3000,
+            });
+        } catch (e) {
+            addAlert({
+                type: 'error',
+                message: `The picture could not be copied: ${e}`,
+                dismissible: true,
+                timeout: 5000,
+            });
+        }
     }
 
     async function show(item: LinkItem) {
@@ -101,6 +122,8 @@
                         <span class="text-red-400">{item.reason}</span>
                     {:else if !item.incoming}
                         It arrived.
+                    {:else if item.kind === 'files' && item.picture}
+                        Kept for a day.
                     {/if}
                 </p>
                 {#if item.kind === 'files' && (item.status === 'moving' || (item.status === 'paused' && item.done))}
@@ -124,6 +147,14 @@
                             Copy
                         </button>
                     {:else if item.saved}
+                        {#if item.picture}
+                            <button
+                                class="underline"
+                                onclick={() => copyPicture(item)}
+                            >
+                                Copy
+                            </button>
+                        {/if}
                         <button class="underline" onclick={() => show(item)}>
                             Show in folder
                         </button>

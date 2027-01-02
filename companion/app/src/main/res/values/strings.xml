@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Isaac Utils</string>
     <string name="tile_name">Cast to TV</string>
+    <string name="picture_tile_name">Picture to computer</string>
 </resources>

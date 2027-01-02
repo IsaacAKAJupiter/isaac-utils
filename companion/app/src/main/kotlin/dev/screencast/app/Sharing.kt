@@ -23,6 +23,7 @@ import dev.screencast.core.receiveFiles
 import dev.screencast.core.sendFiles
 import dev.screencast.core.sendText
 import dev.screencast.core.tellEnd
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -60,6 +62,8 @@ data class ShareItem(
     val reason: String = "",
     /** The first received file. */
     val saved: Uri? = null,
+    /** Kept until it has arrived. */
+    val picture: File? = null,
 ) {
     /** What it's called in a list. */
     val title: String
@@ -324,9 +328,11 @@ object Sharing {
         stopped += id
         change(id) { it.copy(status = Status.Cancelled) }
         if (id !in busy) halfway.remove(id)?.close()
+        items.value.find { it.id == id }?.picture?.delete()
     }
 
     fun remove(context: Context, id: String) {
+        items.value.find { it.id == id && it.status.isFinal }?.picture?.delete()
         items.update { all -> all.filter { it.id != id || !it.status.isFinal } }
         keep(context)
     }
@@ -340,10 +346,11 @@ object Sharing {
         text: String? = null,
         files: ((id: String) -> List<Outgoing>)? = null,
         onEnd: () -> Unit = {},
+        picture: File? = null,
+        id: String = randomHex(8),
     ) {
         val app = context.applicationContext
-        val id = randomHex(8)
-        add(ShareItem(id, to.id, to.name, incoming = false, text = text))
+        add(ShareItem(id, to.id, to.name, incoming = false, text = text, picture = picture))
         scope.launch {
             try {
                 val outgoing = files?.invoke(id).orEmpty()
@@ -352,9 +359,10 @@ object Sharing {
                     connect(app, to).use { c ->
                         if (text != null) return@use c.sendText(id, text)
                         change(id) { it.copy(status = Status.Waiting) }
-                        c.sendFiles(id, outgoing, deviceName(app), { id in stopped }, progress(id) {})
+                        c.sendFiles(id, outgoing, deviceName(app), { id in stopped }, picture != null, progress(id) {})
                     }
                 }
+                picture?.delete()
                 change(id) { it.copy(status = Status.Done, done = it.size) }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -383,6 +391,16 @@ object Sharing {
             }
             change(id) { it.copy(status = Status.Paused) }
             delay(RETRY_MS)
+        }
+    }
+
+    /** Whether a paired device can be reached now. */
+    suspend fun isThere(context: Context, device: KnownDevice): Boolean = withContext(Dispatchers.IO) {
+        try {
+            connect(context, device).close()
+            true
+        } catch (e: IOException) {
+            false
         }
     }
 

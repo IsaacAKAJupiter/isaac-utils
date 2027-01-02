@@ -256,6 +256,7 @@ pub fn run() {
         .manage(UnixPopup::default())
         .manage(cast::Cast::default())
         .manage(link::Devices::default())
+        .manage(link::PictureClipboard::default())
         .invoke_handler(tauri::generate_handler![
             actions::c_take_actions,
             cast::c_cast_start,
@@ -264,6 +265,7 @@ pub fn run() {
             cast::c_cast_should_resume,
             link::c_link_start,
             link::c_link_send,
+            link::c_copy_picture,
             c_set_tray_actions,
             c_take_unix_popup,
             c_unix_to_readable,

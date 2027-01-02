@@ -23,6 +23,9 @@ const val CAN_TEXT = "text"
 /** A device that takes files. */
 const val CAN_FILES = "files"
 
+/** A computer that puts pictures on its clipboard. */
+const val CAN_PICTURES = "pictures"
+
 /** A file that is going to be sent. */
 @Serializable
 data class Listed(
@@ -113,7 +116,13 @@ sealed interface Message {
 
     /** Files that the sender wants to send. They follow in this order, as data, once the other side accepts them. */
     @Serializable @SerialName("files")
-    data class Files(val id: String, val files: List<Listed>, val folders: List<String> = emptyList()) : Message {
+    data class Files(
+        val id: String,
+        val files: List<Listed>,
+        val folders: List<String> = emptyList(),
+        /** It's one picture, which was just taken for the clipboard. */
+        val picture: Boolean = false,
+    ) : Message {
         val size: Long get() = files.sumOf { it.size }
     }
 

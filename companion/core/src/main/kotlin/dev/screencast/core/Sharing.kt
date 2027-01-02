@@ -113,9 +113,12 @@ fun SignalingConnection.sendFiles(
     files: List<Outgoing>,
     me: String,
     isStopped: () -> Boolean = { false },
+    picture: Boolean = false,
     progress: (Long) -> Unit = {},
 ) {
-    if (CAN_FILES !in peerCan) throw RejectedException("$peerName can't receive files.")
+    if ((if (picture) CAN_PICTURES else CAN_FILES) !in peerCan) {
+        throw RejectedException("$peerName can't receive ${if (picture) "pictures" else "files"}.")
+    }
     // Read all the time, so that it's noticed when the other side ends it or is gone.
     val heard = LinkedBlockingQueue<Result<Message>>()
     val reader = thread(isDaemon = true, name = "sharing") {
@@ -139,7 +142,7 @@ fun SignalingConnection.sendFiles(
         }
     }
     fun transfer() {
-        send(Message.Files(id, files.map { it.listed }))
+        send(Message.Files(id, files.map { it.listed }, picture = picture))
         // It may have everything already, if the connection broke before this side heard that.
         val accepted = await { message ->
             message.takeIf { it is Message.Accepted && it.id == id || it == Message.Received(id) }

@@ -86,7 +86,7 @@ pub fn send(
     mut progress: impl FnMut(u64),
 ) -> Result<()> {
     let files = what.files.iter().map(|(listed, _)| listed.clone()).collect();
-    if !c.send_if_it_fits(&Message::Files { id: id.into(), files, folders: what.folders.clone() })? {
+    if !c.send_if_it_fits(&Message::Files { id: id.into(), files, folders: what.folders.clone(), picture: false })? {
         let text = "That's too many files at once. Put them in a zip file first.";
         return Err(Trouble::Here(text.into(), String::new()));
     }

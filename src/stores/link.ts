@@ -82,6 +82,8 @@ export interface LinkFiles {
     done: number;
     /** Where the first one is, once it's received. */
     saved: string | null;
+    /** It's one picture, which went to the clipboard. */
+    picture: boolean;
 }
 
 type LinkEvent =
@@ -133,8 +135,27 @@ export async function initLink() {
     const unlisten = await listen<LinkEvent>('e_link', ({ payload }) =>
         handleLinkEvent(payload)
     );
+    const unlistenPictures = await listen<{
+        name: string;
+        problem: string | null;
+    }>('e_picture', ({ payload: { name, problem } }) =>
+        sendNotification(
+            problem
+                ? {
+                      title: `Picture from ${name}`,
+                      body: 'It could not be copied by itself. Open Isaac Utils and press Copy.',
+                  }
+                : {
+                      title: `Picture from ${name}`,
+                      body: "It's on the clipboard.",
+                  }
+        )
+    );
     await startLink();
-    return unlisten;
+    return () => {
+        unlisten();
+        unlistenPictures();
+    };
 }
 
 async function handleLinkEvent(event: LinkEvent) {
@@ -199,7 +220,7 @@ async function notifyAbout(item: LinkItem) {
             `${item.name} Wants to Send Files`,
             `${files} (${formatBytes(item.size, 1)}). Open Isaac Utils to accept.`
         );
-    } else if (item.status === 'done') {
+    } else if (item.status === 'done' && !item.picture) {
         await notifyIfAway(`Files from ${item.name}`, files);
     } else if (item.status === 'failed') {
         await notifyIfAway(`Files from ${item.name} Failed`, item.reason);

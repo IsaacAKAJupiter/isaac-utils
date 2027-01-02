@@ -3,10 +3,52 @@
 
 use link::{Command, Link, Options};
 use std::sync::Mutex;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Default)]
 pub struct Devices(Mutex<Option<Link>>);
+
+/// Keeps the last picture on the clipboard, as on Linux that needs the app that put it there.
+#[derive(Default)]
+pub struct PictureClipboard(Mutex<Option<arboard::Clipboard>>);
+
+fn copy_picture(app: &AppHandle, path: &Path) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|e| format!("The picture could not be read: {}", e))?;
+    let picture = image::load_from_memory_with_format(&data, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("The picture could not be read: {}", e))?
+        .into_rgba8();
+    let (width, height) = (picture.width() as usize, picture.height() as usize);
+    let bytes = picture.into_raw().into();
+    let state = app.state::<PictureClipboard>();
+    let mut clipboard = state.0.lock().unwrap();
+    if clipboard.is_none() {
+        *clipboard = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+    }
+    let result = clipboard.as_mut().unwrap().set_image(arboard::ImageData { width, height, bytes });
+    result.map_err(|e| {
+        // The connection to the desktop may be gone, so start over next time.
+        *clipboard = None;
+        e.to_string()
+    })
+}
+
+/// A picture that was just received, if that's what the event is about.
+fn new_picture(event: &link::Event) -> Option<(String, PathBuf)> {
+    match event {
+        link::Event::Item { item } if item.incoming && item.status == link::Status::Done => match &item.content {
+            link::Content::Files { picture: true, saved: Some(path), .. } => Some((item.name.clone(), path.clone())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Puts a received picture on the clipboard again.
+#[tauri::command(async)]
+pub fn c_copy_picture(path: PathBuf, app: AppHandle) -> Result<(), String> {
+    copy_picture(&app, &path)
+}
 
 /// The frontend tries again if this fails, and shows why.
 pub fn start(app: &AppHandle) {
@@ -22,8 +64,21 @@ fn try_start(app: &AppHandle) -> Result<(), String> {
         let config = app.path().app_config_dir().map_err(|e| e.to_string())?;
         let to = app.clone();
         let downloads = app.path().download_dir().or_else(|_| app.path().home_dir()).map_err(|e| e.to_string())?;
-        *link = Some(Link::new(Options::new(config.join("devices.json"), downloads), move |event| {
+        let pictures = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("pictures");
+        *link = Some(Link::new(Options::new(config.join("devices.json"), downloads, pictures), move |event| {
+            let picture = new_picture(&event);
             let _ = to.emit_to("main", "e_link", event);
+            if let Some((name, path)) = picture {
+                let app = to.clone();
+                // Not here, as nothing else arrives until this is done.
+                std::thread::spawn(move || {
+                    let problem = copy_picture(&app, &path).err();
+                    if let Some(e) = &problem {
+                        eprintln!("Could not copy the picture: {}", e);
+                    }
+                    let _ = app.emit_to("main", "e_picture", serde_json::json!({ "name": name, "problem": problem }));
+                });
+            }
         })?);
     }
     Ok(())

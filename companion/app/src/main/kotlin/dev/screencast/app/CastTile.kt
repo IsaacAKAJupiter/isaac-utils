@@ -62,16 +62,6 @@ class CastTile : TileService() {
         tile.updateTile()
     }
 
-    @SuppressLint("StartActivityAndCollapseDeprecated") // The replacement needs Android 14.
-    private fun open(activity: Class<out Activity>) {
-        val intent = Intent(this, activity).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (Build.VERSION.SDK_INT >= 34) {
-            startActivityAndCollapse(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE))
-        } else {
-            @Suppress("DEPRECATION") startActivityAndCollapse(intent)
-        }
-    }
-
     companion object {
         /** Whether the app can offer to add the button. */
         fun canOffer(context: Context) = Build.VERSION.SDK_INT >= 33 && !settings(context).getBoolean("tile", false)
@@ -97,6 +87,17 @@ class CastTile : TileService() {
                 }
             }
         }
+    }
+}
+
+/** Opens a screen of the app from a Quick Settings button. */
+@SuppressLint("StartActivityAndCollapseDeprecated") // The replacement needs Android 14.
+fun TileService.open(activity: Class<out Activity>) {
+    val intent = Intent(this, activity).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (Build.VERSION.SDK_INT >= 34) {
+        startActivityAndCollapse(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE))
+    } else {
+        @Suppress("DEPRECATION") startActivityAndCollapse(intent)
     }
 }
 
