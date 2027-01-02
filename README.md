@@ -8,7 +8,7 @@ A collection of utilities made by and for Isaac (and maybe others).
 - Copy current unix time in seconds and milliseconds.
 - Highlight unix timestamp and use shortcut to popup small window with human readable version.
 - Generate UUIDs versions 1, 3, 4, 5, 6, 7. With the ability to store a common namespace for 3/5.
-- Send text, files and folders to other computers that run the app, encrypted. They find each other on the local network, and pair once with a PIN. The plan for phones is in [docs/plans/file-transfer.md](docs/plans/file-transfer.md).
+- Send text, files and folders to other computers and Android phones that run the app, and back, encrypted. They find each other on the local network, and pair once with a PIN. For phones, get the [companion app](companion/README.md).
 - Cast a Windows or Linux PC's screen or sound to an Android phone or TV, using the [companion app](companion/README.md). On Linux, this [may need more packages](docs/casting-on-linux.md).
 
 ## Actions

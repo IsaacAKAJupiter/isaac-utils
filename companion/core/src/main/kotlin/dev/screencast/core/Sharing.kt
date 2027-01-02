@@ -41,7 +41,7 @@ interface Inbox {
 }
 
 /** Files that are being received. It outlasts a connection, so that the next one can carry on. */
-class Incoming(val offer: Message.Files, private val inbox: Inbox) : Closeable {
+class Incoming(val offer: Message.Files, val inbox: Inbox) : Closeable {
     internal var complete = 0
         private set
     internal var partial = 0L

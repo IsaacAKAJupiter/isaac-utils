@@ -95,10 +95,23 @@ import org.webrtc.SurfaceViewRenderer
 
 class MainActivity : ComponentActivity() {
     private var openReceive by mutableStateOf(false)
+    private var openSharing by mutableStateOf(false)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         openReceive = intent.getBooleanExtra(EXTRA_RECEIVE, false)
+        openSharing = intent.getBooleanExtra(EXTRA_SHARING, false)
+    }
+
+    // Others can reach this device while the app is on the screen.
+    override fun onStart() {
+        super.onStart()
+        if (!isTv(this)) Sharing.hold(this)
+    }
+
+    override fun onStop() {
+        if (!isTv(this)) Sharing.release()
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -106,7 +119,10 @@ class MainActivity : ComponentActivity() {
         val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) // The app is always dark.
         enableEdgeToEdge(bars, bars)
         CastService.restore(this)
-        if (savedInstanceState == null) openReceive = intent.getBooleanExtra(EXTRA_RECEIVE, false)
+        if (savedInstanceState == null) {
+            openReceive = intent.getBooleanExtra(EXTRA_RECEIVE, false)
+            openSharing = intent.getBooleanExtra(EXTRA_SHARING, false)
+        }
         val isTv = isTv(this)
         setContent {
             AppTheme {
@@ -115,11 +131,26 @@ class MainActivity : ComponentActivity() {
                     if (openReceive) receiving = true
                     openReceive = false
                 }
-                if (receiving) {
+                var sharing by rememberSaveable { mutableStateOf(false) }
+                val news by Sharing.news.collectAsState()
+                LaunchedEffect(openSharing, news) {
+                    // Not over a cast that is playing.
+                    val playing = receiving && Receiving.receiver(this@MainActivity).state.value.sender != null
+                    if (openSharing || news && !playing) {
+                        sharing = true
+                        receiving = false
+                    }
+                    openSharing = false
+                    Sharing.news.value = false
+                }
+                if (sharing && !receiving) {
+                    BackHandler { sharing = false }
+                    Surface(Modifier.fillMaxSize()) { SharingScreen() }
+                } else if (receiving) {
                     BackHandler(enabled = !isTv) { receiving = false }
                     ReceiveScreen()
                 } else {
-                    Surface(Modifier.fillMaxSize()) { SendScreen(onReceive = { receiving = true }) }
+                    Surface(Modifier.fillMaxSize()) { SendScreen(onShare = { sharing = true }, onReceive = { receiving = true }) }
                 }
             }
         }
@@ -128,11 +159,14 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** Opens the app on its receive screen. */
         const val EXTRA_RECEIVE = "receive"
+
+        /** Opens the app on its page for text and files. */
+        const val EXTRA_SHARING = "sharing"
     }
 }
 
 @Composable
-private fun SendScreen(onReceive: () -> Unit) {
+private fun SendScreen(onShare: () -> Unit, onReceive: () -> Unit) {
     val context = LocalContext.current
     val settings = remember { settings(context) }
     var address by rememberSaveable { mutableStateOf(settings.getString("address", "").orEmpty()) }
@@ -160,8 +194,9 @@ private fun SendScreen(onReceive: () -> Unit) {
         when (val current = state) {
             is CastState.Idle -> {
                 current.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                OutlinedButton(onClick = onShare, modifier = Modifier.fillMaxWidth()) { Text("Text and files") }
                 NearbyReceivers(onPick = { cast("${it.address.host}:${it.address.port}") })
-                AddressEntry(address, onChange = { address = it }) {
+                AddressEntry(address, "TV address", "Cast to this address", onChange = { address = it }) {
                     settings.edit().putString("address", address).apply()
                     cast(address)
                 }
@@ -176,7 +211,11 @@ private fun SendScreen(onReceive: () -> Unit) {
                 Text("Connecting…")
                 StopButton()
             }
-            is CastState.Pairing -> PinEntry(current)
+            is CastState.Pairing -> PinEntry(
+                current.receiver, current.lastWasWrong,
+                onPin = { CastService.pins.trySend(it) },
+                onCancel = { context.startService(CastService.stopIntent(context)) },
+            )
             is CastState.Casting -> {
                 val paused by CastService.paused.collectAsState()
                 if (current.reconnecting) {
@@ -220,7 +259,7 @@ private fun NearbyReceivers(onPick: (FoundReceiver) -> Unit) {
 
 /** For networks that keep devices from finding each other. Stays open for people who have needed it before. */
 @Composable
-private fun AddressEntry(address: String, onChange: (String) -> Unit, onCast: () -> Unit) {
+internal fun AddressEntry(address: String, label: String, action: String, onChange: (String) -> Unit, onDone: () -> Unit) {
     var open by rememberSaveable { mutableStateOf(address.isNotEmpty()) }
     if (!open) {
         TextButton(onClick = { open = true }) { Text("Type an address instead") }
@@ -229,35 +268,34 @@ private fun AddressEntry(address: String, onChange: (String) -> Unit, onCast: ()
     OutlinedTextField(
         value = address,
         onValueChange = onChange,
-        label = { Text("TV address") },
+        label = { Text(label) },
         placeholder = { Text("192.168.1.20") },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
         modifier = Modifier.fillMaxWidth(),
     )
-    BrandButton(enabled = Address.parse(address) != null, onClick = onCast) { Text("Cast to this address") }
+    BrandButton(enabled = Address.parse(address) != null, onClick = onDone) { Text(action) }
 }
 
 @Composable
-private fun PinEntry(pairing: CastState.Pairing) {
+internal fun PinEntry(device: String, lastWasWrong: Boolean, onPin: (String) -> Unit, onCancel: () -> Unit) {
     var pin by rememberSaveable { mutableStateOf("") }
-    Text("Type the PIN shown on ${pairing.receiver}. You only need to do this once.")
+    Text("Type the PIN shown on $device. You only need to do this once.")
     OutlinedTextField(
         value = pin,
         onValueChange = { typed -> pin = typed.filter { it in '0'..'9' }.take(6) },
         label = { Text("PIN") },
         singleLine = true,
-        isError = pairing.lastWasWrong,
-        supportingText = if (pairing.lastWasWrong) ({ Text("That PIN was wrong. Type the new one.") }) else null,
+        isError = lastWasWrong,
+        supportingText = if (lastWasWrong) ({ Text("That PIN was wrong. Type the new one.") }) else null,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
         modifier = Modifier.fillMaxWidth(),
     )
     BrandButton(enabled = pin.length == 6, onClick = {
-        CastService.pins.trySend(pin)
+        onPin(pin)
         pin = ""
     }) { Text("Pair") }
-    val context = LocalContext.current
-    OutlinedButton(onClick = { context.startService(CastService.stopIntent(context)) }, modifier = Modifier.fillMaxWidth()) {
+    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
         Text("Cancel")
     }
 }

@@ -18,6 +18,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -30,12 +31,16 @@ object Receiving {
     private var users = 0
     private var job: Job? = null
 
+    /** While it listens, [Sharing] doesn't, as there is only one port. */
+    val inUse = MutableStateFlow(false)
+
     fun receiver(context: Context): Receiver =
         receiver ?: Receiver(context.applicationContext).also { receiver = it }
 
     /** Call from the main thread, as with [release]. */
     fun hold(context: Context) {
         if (users++ > 0) return
+        inUse.value = true
         val receiver = receiver(context)
         val before = job
         job = scope.launch {
@@ -46,7 +51,9 @@ object Receiving {
     }
 
     fun release() {
-        if (--users == 0) job?.cancel()
+        if (--users > 0) return
+        job?.cancel()
+        inUse.value = false
     }
 }
 

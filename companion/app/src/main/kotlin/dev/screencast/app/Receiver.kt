@@ -2,7 +2,6 @@ package dev.screencast.app
 
 import android.content.Context
 import android.util.Log
-import dev.screencast.core.Device
 import dev.screencast.core.Message
 import dev.screencast.core.RECONNECT_MS
 import dev.screencast.core.SignalingConnection
@@ -21,6 +20,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -88,7 +88,8 @@ class Receiver(private val context: Context) {
     /** Runs until cancelled. */
     suspend fun run(): Unit = withContext(Dispatchers.IO) {
         val server = openServer()
-        val stopAnnouncing = Discovery.announce(context, server.port)
+        val stopAnnouncing = Discovery.announce(context, server.port, abilities(context))
+        if (!isTv(context)) launch { Sharing.sayHello(context, server.port) }
         launch {
             val takeOver = Mutex()
             var current: Job? = null
@@ -127,11 +128,11 @@ class Receiver(private val context: Context) {
 
     /** Keeps trying, in case another app is using the port for a moment. */
     private suspend fun openServer(): SignalingServer {
+        Sharing.listening.first { !it }
         while (true) {
             try {
-                return SignalingServer(
-                    Device(deviceName(context), DeviceLimits.receiving(context), PairingStore(context))
-                ).also { state.value = ReceiverState() }
+                return SignalingServer(thisDevice(context, DeviceLimits.receiving(context)))
+                    .also { state.value = ReceiverState() }
             } catch (e: IOException) {
                 Log.w(TAG, "Could not open the port", e)
                 state.value = ReceiverState(error = "Another app is using this app's connection. Retrying…")
@@ -140,7 +141,7 @@ class Receiver(private val context: Context) {
         }
     }
 
-    /** Checks that a sender is paired and wants to cast, showing a PIN if it has to pair first. */
+    /** Checks that a sender is paired and wants to cast, and not to send text or files, showing a PIN if it has to pair first. */
     private suspend fun letIn(sender: SignalingConnection): Boolean = coroutineScope {
         var showing: PairingRequest? = null
         val check = async {
@@ -157,7 +158,10 @@ class Receiver(private val context: Context) {
                         else -> null.also { showing = request }
                     }
                 }
-                sender.awaitCast()
+                PairingStore(context).met(sender)
+                val other = sender.awaitCast()
+                if (other != null && !isTv(context)) Sharing.serve(context, sender, other)
+                other == null
             }.onFailure { Log.w(TAG, "Not let in: ${it.message}") }.getOrDefault(false)
         }
         try {

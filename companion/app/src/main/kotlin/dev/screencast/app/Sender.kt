@@ -89,7 +89,7 @@ suspend fun send(
     onLink: (works: Boolean) -> Unit,
     onQuality: (receiverName: String, quality: Quality, reducedBy: String?) -> Unit,
 ): String = withContext(Dispatchers.IO) {
-    val me = Device(deviceName(context), DeviceLimits.sending(), PairingStore(context))
+    val me = thisDevice(context, DeviceLimits.sending())
     suspend fun stream(signaling: SignalingConnection) =
         stream(context, signaling, me.supported, source, projection, sound, wanted, paused, onLink, onQuality)
 
